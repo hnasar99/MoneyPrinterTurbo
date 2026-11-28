@@ -102,6 +102,36 @@ def spoken_text_from_block(block: str) -> str:
     return " ".join(parts).strip()
 
 
+def scene_dialogue_blocks(script: str) -> list[dict[str, Any]]:
+    """Bloques de escena con parlantes (para decidir lip-sync por diálogo del protagonista)."""
+    blocks: list[dict[str, Any]] = []
+    try:
+        from app.services import director_characters
+    except Exception:
+        director_characters = None  # type: ignore
+    for raw in [part.strip() for part in re.split(r"\n\s*\n", script or "") if part.strip()]:
+        speakers: list[str] = []
+        for raw_line in raw.splitlines():
+            line = raw_line.strip()
+            if not line or is_scene_title_line(line):
+                continue
+            parsed = None
+            if director_characters is not None:
+                try:
+                    parsed = director_characters.parse_dialogue_line(line)
+                except Exception:
+                    parsed = None
+            if parsed:
+                speakers.append(parsed[0])
+        blocks.append({
+            "raw": raw,
+            "text": spoken_text_from_block(raw),
+            "speakers": speakers,
+        })
+    return blocks
+
+
+
 def script_units(script: str) -> list[str]:
     """Split the script into narration units.
 

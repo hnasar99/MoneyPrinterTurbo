@@ -1436,10 +1436,29 @@ def download_videos_on_demand(
                 audio_path = alt
         if audio_path.is_file():
             logger.info(f"lip-sync {len(video_paths)} clips to {audio_path}")
+            script_text = ""
+            for candidate in (
+                Path(utils.task_dir(task_id)) / "script.txt",
+                Path(save_dir) / "script.txt",
+            ):
+                if candidate.is_file():
+                    script_text = candidate.read_text(encoding="utf-8")
+                    break
+            if not script_text:
+                script_json = Path(utils.task_dir(task_id)) / "script.json"
+                if script_json.is_file():
+                    try:
+                        payload = json.loads(script_json.read_text(encoding="utf-8"))
+                        script_text = str((payload or {}).get("script") or "")
+                    except Exception:
+                        script_text = ""
             video_paths = lipsync_clips(
                 video_paths,
                 audio_path=audio_path,
                 task_dir=save_dir,
+                script=script_text,
+                scenes=plan,
+                protagonists=protagonists,
             )
         else:
             logger.warning(f"lip-sync skipped, no audio at {audio_path}")

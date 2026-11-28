@@ -114,6 +114,11 @@ En **🎬 Generar video**, con un protagonista elegido, el interruptor **🎬 Li
 
 El venv usa Python 3.10, torch 2.0.1+cu118, mmcv 2.0.1 y mmpose 1.1.0, con `--version v15 --use_float16 --batch_size 4`. Dejá `setuptools==70.3.0`: desde setuptools 82 ya no está `pkg_resources` y mmpose no arranca. Los pesos viven en `~/Videos/musetalk/models` (no se commitean).
 
+Si MuseTalk falla en un clip (no detecta cara, perfil muy cerrado, error HTTP, cero fotogramas), **no se aborta el video**. Ese clip se deja en el plano original alineado al audio y queda una advertencia en castellano. Un chequeo barato con InsightFace saltea clips sin cara usable. Si el guion nombra parlantes que coinciden con un protagonista del catálogo, solo se intenta lip-sync en esas escenas; si no hay coincidencia de nombres, no se saltean todas. Las escenas que son solo **VOZ EN OFF** sí se omiten. El estado por clip se guarda en `storage/tasks/<id>/lipsync_status.json` y en el state de la tarea (`applied` / `skipped` / `fallback`, `reason`, `reason_es`) para el panel de progreso.
+
+**🎬 Retomar:** si una tarea ya tiene los clips de escena y `audio.mp3`, el botón en el administrador de tareas (y `app.services.director_resume.resume_from_materials`) continúa desde ahí: lip-sync con fallback y el combine habitual, **sin volver a renderizar MiniMax**.
+
+
 
 Si ComfyUI no está en :8188 al pulsar **Generar video**, el fork lo arranca solo (`~/Videos/ComfyUI`, puerto 8188) y espera hasta 120 s (`/system_stats`). Lo mismo con Chatterbox en :4123 si hace falta una voz clonada. Si el arranque falla, el campo queda en rojo y se muestra el final del log.
 

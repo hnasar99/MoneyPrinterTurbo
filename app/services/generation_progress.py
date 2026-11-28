@@ -67,6 +67,18 @@ def stage(phase):
         reporter.publish(phase, reset=True)
 
 
+def detail(**fields):
+    """Actualiza la fase actual con datos extra (clip N/M, ETA, lip-sync, etc.)."""
+    reporter = _current.get()
+    if not reporter:
+        return
+    phase = "processing"
+    with reporter.lock:
+        phase = reporter.activity.get("phase") or phase
+    reporter.publish(phase, **fields)
+
+
+
 def submitting(provider):
     reporter = _current.get()
     if reporter:

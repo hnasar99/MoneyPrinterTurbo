@@ -358,3 +358,105 @@ def _enqueue_generation(
             f"failed to submit WebUI generation task, task_id={task_id}, error={exc}"
         )
         raise
+
+
+
+def submit_resume(task_id: str, capture_logs: bool = True, *, use_lipsync: bool | None = None) -> str:
+    """Encola un retomar-desde-materiales (sin re-render MiniMax) y vuelve al instante."""
+    task_id = str(task_id)
+    signature = f"resume:{task_id}"
+    with _submission_lock:
+        existing = _active_submissions.get(signature)
+        if existing:
+            return existing
+        if task_id in _active_submissions.values():
+            return task_id
+        _active_submissions[signature] = task_id
+    submitted_at = time.time()
+    sm.state.update_task(
+        task_id,
+        state=const.TASK_STATE_PROCESSING,
+        progress=40,
+        failed_stage="",
+        error="",
+        generation_submitted_at=submitted_at,
+        generation_activity={
+            "phase": "queued",
+            "started_at": submitted_at,
+            "updated_at": submitted_at,
+        },
+    )
+    try:
+        _task_manager.add_task(
+            _run_resume,
+            task_id=task_id,
+            capture_logs=capture_logs,
+            use_lipsync=use_lipsync,
+        )
+    except Exception as exc:
+        with _submission_lock:
+            if _active_submissions.get(signature) == task_id:
+                del _active_submissions[signature]
+        error = f"{type(exc).__name__}: {exc}"
+        sm.state.update_task(
+            task_id,
+            state=const.TASK_STATE_FAILED,
+            progress=40,
+            failed_stage="scheduling",
+            error=error,
+        )
+        logger.exception(f"failed to submit resume, task_id={task_id}, error={exc}")
+        raise
+    return task_id
+
+
+def _run_resume(
+    task_id: str,
+    capture_logs: bool = True,
+    use_lipsync: bool | None = None,
+) -> dict:
+    from app.services.director_resume import resume_from_materials
+
+    log_handler_id = None
+    worker_thread_id = threading.get_ident()
+    try:
+        if capture_logs:
+            log_handler_id = logger.add(
+                lambda message: _append_task_log(task_id, str(message)),
+                level=0,
+                format=format_log_record,
+                colorize=False,
+                filter=lambda record: (
+                    log_scope_thread_id(record["thread"].id) == worker_thread_id
+                    and runtime_log_filter(record)
+                ),
+            )
+        with config.runtime_config_lock():
+            return resume_from_materials(task_id, use_lipsync=use_lipsync)
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+        sm.state.update_task(
+            task_id,
+            state=const.TASK_STATE_FAILED,
+            progress=40,
+            failed_stage="resume",
+            error=error,
+        )
+        logger.exception(f"resume worker failed, task_id={task_id}, error={exc}")
+        return {
+            "task_id": task_id,
+            "state": const.TASK_STATE_FAILED,
+            "progress": 40,
+            "failed_stage": "resume",
+            "error": error,
+        }
+    finally:
+        with _submission_lock:
+            for signature, active_id in list(_active_submissions.items()):
+                if active_id == task_id:
+                    del _active_submissions[signature]
+        if log_handler_id is not None:
+            try:
+                logger.remove(log_handler_id)
+            except ValueError:
+                logger.debug(f"WebUI resume log handler already removed: task_id={task_id}")

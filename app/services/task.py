@@ -1141,6 +1141,16 @@ def generate_final_videos(
             )
         except Exception:
             lip_sync_on = False
+        if not lip_sync_on:
+            try:
+                from pathlib import Path as _Path
+
+                lip_sync_on = any(
+                    str(item).endswith(("_lipsync.mp4", "_aligned.mp4"))
+                    for item in downloaded_videos
+                ) or _Path(utils.task_dir(task_id), "lipsync_status.json").is_file()
+            except Exception:
+                lip_sync_on = False
         if lip_sync_on:
             # Use each lip-synced clip in full so the mouth stays aligned with the line.
             video_concat_mode = VideoConcatMode.sequential

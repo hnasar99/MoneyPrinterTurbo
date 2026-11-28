@@ -922,6 +922,22 @@ def _get_unmet_restore_upload_requirements(
     return unmet
 
 
+def _queue_task_resume(task_id, subject=None):
+    """Retoma una tarea fallida o incompleta desde clips + audio ya generados."""
+    from app.config import config
+    from app.services import webui_task
+
+    webui_task.submit_resume(
+        task_id,
+        capture_logs=not config.ui.get("hide_log", False),
+    )
+    _add_active_generation_task(task_id, subject=subject or task_id)
+    st.session_state["current_generation_task_id"] = task_id
+    st.query_params["generation_task"] = task_id
+    st.toast("🎬 Retomando la tarea desde los materiales existentes…")
+    st.rerun()
+
+
 def _queue_task_restore(task_id):
     # 任务列表运行在 fragment 中，不能直接修改已经创建的主表单控件状态。
     # 这里只记录候选任务并触发整页 rerun，确认和参数恢复由主页面统一处理。
@@ -1394,6 +1410,23 @@ def _render_task_table(filtered_tasks, key_prefix):
                             st.rerun()
                         else:
                             st.error(tr("Task Delete Failed"))
+
+                try:
+                    from app.services.director_resume import can_resume_from_materials
+
+                    can_resume = (not is_processing) and can_resume_from_materials(
+                        task["task_path"], task_id=task_id
+                    )
+                except Exception:
+                    can_resume = False
+                if can_resume:
+                    if st.button(
+                        "🎬 Retomar",
+                        key=f"resume_task_{key_prefix}_{task_id}",
+                        use_container_width=True,
+                        help="Continúa desde los clips y el audio ya generados, sin volver a renderizar MiniMax.",
+                    ):
+                        _queue_task_resume(task_id, subject=task.get("subject"))
 
 
 def _render_task_manager_panel(tasks=None):
