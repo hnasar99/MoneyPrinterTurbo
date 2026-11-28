@@ -2110,9 +2110,20 @@ def _generation_is_busy(task_id):
     return _normalize_task_state((task or {}).get("state")) == const.TASK_STATE_PROCESSING
 
 
+
+def _render_project_version_caption(task=None, task_id=None):
+    from app.services import director_projects
+
+    ident = task_id or (task or {}).get("task_id") or ""
+    label = director_projects.version_label(ident) if ident else ""
+    if label:
+        st.caption(label)
+
+
 def _render_generation_activity(task):
     activity = task.get("generation_activity") or {}
     phase = activity.get("phase", "")
+    _render_project_version_caption(task)
     st.info(f"🎬 {generation_panel.stage_label(phase)}")
     generation_panel.render_stage_list(activity)
     now = time.time()
@@ -2145,6 +2156,7 @@ def _render_generation_activity(task):
 
 def _render_generation_task_snapshot(task_id, task):
     """根据状态存储中的快照渲染进度、失败原因或最终成片。"""
+    _render_project_version_caption(task, task_id)
     if not task:
         st.info(tr("Generating Video"))
         _render_generation_logs(task_id)
@@ -9898,6 +9910,12 @@ def _render_generation_controls(
             _add_active_generation_task(task_id, subject=params.video_subject)
         st.session_state["current_generation_task_id"] = task_id
         st.query_params["generation_task"] = task_id
+        try:
+            from webui import director_projects as director_projects_ui
+
+            director_projects_ui.autosave_and_register(task_id, params)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"could not auto-save director project: {exc}")
         logger.info(f"WebUI generation task submitted: task_id={task_id}")
         if webui_task.is_generation_active(task_id):
             st.rerun()
@@ -9923,14 +9941,22 @@ def _render_application():
     if restore_applied or restore_succeeded:
         st.success(tr("Task Configuration Loaded"))
 
+    pending_resume = st.session_state.pop("director_resume_task_id", None)
+    if pending_resume:
+        _queue_task_resume(pending_resume)
+
     st.markdown(
         '<div class="director-fork-marker director-main-tabs"></div>',
         unsafe_allow_html=True,
     )
     st.caption("Nuevo (fork director)")
-    tab_generate, tab_characters, tab_scenes, tab_improve = st.tabs(
-        ["🎬 Generar video", "🎬 Personajes", "🎬 Escenas", "🎬 Mejorar"]
+    from webui import director_projects as director_projects_ui
+
+    tab_projects, tab_generate, tab_characters, tab_scenes, tab_improve = st.tabs(
+        ["🎬 Proyectos", "🎬 Generar video", "🎬 Personajes", "🎬 Escenas", "🎬 Mejorar"]
     )
+    with tab_projects:
+        director_projects_ui.render_projects(apply_params=_apply_restored_params)
     with tab_characters:
         director_panel.render_characters()
     with tab_scenes:
@@ -9986,8 +10012,11 @@ def _render_protagonist_line():
 
 
 def _render_generate_video_tab():
+    from webui import director_projects as director_projects_ui
+
     _sync_voice_language_from_session()
     generate_preflight.inject_styles()
+    director_projects_ui.render_project_bar()
     generate_preflight.render_summary()
     generate_preflight.render_voice_language_fix()
     _render_current_generation_task()
