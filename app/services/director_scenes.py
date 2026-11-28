@@ -49,39 +49,101 @@ def estimate_narration_seconds(text: str, voice_rate: float = 1.0) -> float:
     return base / max(float(voice_rate or 1.0), 0.1)
 
 
+# Scene titles: not dialogue, not speech, stripped before TTS.
+# [Escena 1: título], [Escena 1 - título], ESCENA 1 — ..., Scene 2: ...
+SCENE_TITLE_LINE = re.compile(
+    r"""^\s*(?:
+        \[\s*(?:Escena|Scene)\b[^\]]*\]
+        |(?:ESCENA|SCENE)\s+\d+\s*[-—–:.].*
+    )\s*$""",
+    re.IGNORECASE | re.VERBOSE,
+)
+
+
+def is_scene_title_line(line: str) -> bool:
+    return bool(SCENE_TITLE_LINE.match(str(line or "")))
+
+
+def strip_scene_titles(script: str) -> str:
+    """Drop scene-title lines so TTS and subtitles never read them."""
+    kept: list[str] = []
+    for line in str(script or "").splitlines():
+        if is_scene_title_line(line):
+            continue
+        kept.append(line)
+    text = "\n".join(kept)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return text
+
+
+def spoken_text_from_block(block: str) -> str:
+    """Spoken narration in one scene block: titles out, `Nombre:` keeps only the line."""
+    parts: list[str] = []
+    try:
+        from app.services import director_characters
+    except Exception:
+        director_characters = None  # type: ignore
+    for line in str(block or "").splitlines():
+        raw = line.strip()
+        if not raw or is_scene_title_line(raw):
+            continue
+        parsed = None
+        if director_characters is not None:
+            try:
+                parsed = director_characters.parse_dialogue_line(raw)
+            except Exception:
+                parsed = None
+        if parsed:
+            spoken = (parsed[1] or "").strip()
+            if spoken:
+                parts.append(spoken)
+        else:
+            parts.append(raw)
+    return " ".join(parts).strip()
+
+
 def script_units(script: str) -> list[str]:
-    """Split the script into narration units (dialogue lines, paragraphs, or sentences)."""
+    """Split the script into narration units.
+
+    Blank-line-separated blocks are scenes (one block = one scene), regardless
+    of how many `Nombre:` lines a block has. Scene titles are not speech.
+    Fall back to dialogue / sentences only when there is a single block.
+    """
     text = str(script or "").strip()
     if not text:
         return []
+    paragraphs = [part.strip() for part in re.split(r"\n\s*\n", text) if part.strip()]
+    if len(paragraphs) >= 2:
+        return [spoken_text_from_block(part) for part in paragraphs]
+    spoken = spoken_text_from_block(text)
     try:
         from app.services import director_characters
 
         dialogue: list[str] = []
         for line in text.splitlines():
+            if is_scene_title_line(line):
+                continue
             parsed = director_characters.parse_dialogue_line(line)
             if parsed:
-                _name, spoken = parsed
-                spoken = (spoken or "").strip()
-                if spoken:
-                    dialogue.append(spoken)
+                line_spoken = (parsed[1] or "").strip()
+                if line_spoken:
+                    dialogue.append(line_spoken)
         # A single "Etiqueta:" line is not a dialogue script; keep
-        # paragraph/sentence splits so each scene gets its own narration.
+        # sentence splits so each remaining beat can get its own duration.
         if len(dialogue) >= 2:
             return dialogue
     except Exception:
         pass
-    paragraphs = [part.strip() for part in re.split(r"\n\s*\n", text) if part.strip()]
-    if len(paragraphs) >= 2:
-        return paragraphs
-    sentences = [
-        part.strip()
-        for part in re.split(r"(?<=[\.\!\?…])\s+", text)
-        if part.strip()
-    ]
-    if len(sentences) >= 2:
-        return sentences
-    return [text]
+    if spoken:
+        sentences = [
+            part.strip()
+            for part in re.split(r"(?<=[\.\!\?…])\s+", spoken)
+            if part.strip()
+        ]
+        if len(sentences) >= 2:
+            return sentences
+        return [spoken]
+    return []
 
 
 def _pack_units(terms: list[str], units: list[str]) -> list[dict[str, Any]]:
@@ -91,7 +153,11 @@ def _pack_units(terms: list[str], units: list[str]) -> list[dict[str, Any]]:
         return [{"term": term, "text": "", "visual_only": True} for term in terms]
     if len(units) == len(terms):
         return [
-            {"term": term, "text": unit, "visual_only": False}
+            {
+                "term": term,
+                "text": unit,
+                "visual_only": not str(unit or "").strip(),
+            }
             for term, unit in zip(terms, units)
         ]
     if len(units) > len(terms):

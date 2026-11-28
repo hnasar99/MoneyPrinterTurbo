@@ -105,7 +105,7 @@ _SUPPORTED_VIDEO_SOURCES = frozenset({
     "pexels", "pixabay", "coverr", "aigei", "local", "wavespeed",
     "volcengine_seedance", "ofox", "metaso_minimax", "muapi", "useapi",
     "loomloom", "openai_image", "codex_image", "useapi_image", "infistar",
-    "jalapeno",
+    "jalapeno", "comfyui",
 })
 
 
@@ -1879,6 +1879,10 @@ def _run_pipeline(
 
     generation_progress.stage("audio")
     # 3. Generate audio
+    if params.video_source == "comfyui":
+        from app.services import director_scenes
+
+        video_script = director_scenes.strip_scene_titles(video_script)
     generate_audio_kwargs = {
         "voice_preview": voice_preview,
         "allow_server_file_input": allow_server_file_input,
