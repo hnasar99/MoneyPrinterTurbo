@@ -6481,6 +6481,12 @@ def _render_video_settings(panel, params):
             _set_runtime_config(
                 "ui", "video_clip_duration", params.video_clip_duration
             )
+            if params.video_source == "comfyui":
+                st.caption(
+                    "🎬 Esta «duración de clip» de MoneyPrinterTurbo es el máximo por clip de stock, "
+                    "no la duración total del video. Con ComfyUI, cada escena calcula su duración "
+                    "según su narración (más abajo, en 🎬 Duración por escena) y se puede ajustar a mano."
+                )
             clip_speed_key = localized_widget_key("video_clip_speed_slider")
             # session_state 可能来自旧任务、API 参数或旧版页面状态。控件创建前
             # 统一归一化，既保留合法选择，也确保 slider 始终收到 0.5～2.0
@@ -9335,14 +9341,15 @@ def _render_generation_controls(
     render_onboarding_tour()
     if start_button:
         _save_runtime_config()
+        start_errors = generate_preflight.ensure_runtime_services(params)
         preflight_errors = generate_preflight.validate_generation(
             params, voice_mode=voice_mode
         )
-        if preflight_errors:
+        if start_errors or preflight_errors:
             pending = st.session_state.get("pending_generation_task_id")
             if pending:
                 _remove_active_generation_task(pending)
-            generate_preflight.set_errors(preflight_errors)
+            generate_preflight.set_errors((start_errors or []) + (preflight_errors or []))
             st.rerun()
         generate_preflight.clear_errors()
         task_id = st.session_state.get("pending_generation_task_id") or str(uuid4())

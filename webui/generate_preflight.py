@@ -46,7 +46,7 @@ _RUNTIME_RULES: list[tuple[re.Pattern[str], str, str]] = [
     (
         re.compile(r"ComfyUI|no pude conectar con ComfyUI|:8188", re.I),
         "video_source",
-        "Elegiste ComfyUI como fuente, pero no responde en :8188. Arrancá ComfyUI o cambiá la fuente.",
+        "No pude usar ComfyUI en :8188 (el arranque automático falló). Revisá el registro o cambiá la fuente.",
     ),
     (
         re.compile(r"biblia|bible", re.I),
@@ -276,10 +276,12 @@ def validate_generation(params: Any, *, voice_mode: str | None = None) -> list[d
         errors.append(_error("llm", llm_error))
 
     if source == "comfyui":
-        ready = comfyui_director.validate_ready()
-        if ready:
-            field = "bible" if "biblia" in ready.lower() or "bible" in ready.lower() else "video_source"
-            errors.append(_error(field, ready))
+        try:
+            comfyui_director.load_bible(comfyui_director.comfyui_settings().get("bible"))
+        except Exception as exc:
+            message = str(exc)
+            field = "bible" if "biblia" in message.lower() or "bible" in message.lower() else "video_source"
+            errors.append(_error(field, message))
     elif source == "pexels" and not str(config.app.get("pexels_api_keys") or "").strip():
         errors.append(
             _error(
@@ -320,13 +322,6 @@ def validate_generation(params: Any, *, voice_mode: str | None = None) -> list[d
     if voice.is_chatterbox_voice(voice_name) or (
         protagonists and source == "comfyui"
     ):
-        if not _http_ok(_chatterbox_health_url()):
-            errors.append(
-                _error(
-                    "voice",
-                    "Elegiste Chatterbox, pero no responde en :4123. Arrancá el servidor de voz.",
-                )
-            )
         needs_ref = voice.is_chatterbox_voice(voice_name) and "cloned" in voice_name.lower()
         if needs_ref and not comfyui_director.current_voice_ref():
             if not any(char.voice_ref for char in protagonists):
@@ -345,19 +340,12 @@ def validate_generation(params: Any, *, voice_mode: str | None = None) -> list[d
                         )
                     )
 
-    if lip_sync:
+    if lip_sync and protagonists:
         if source != "comfyui":
             errors.append(
                 _error(
                     "lip_sync",
                     "El lip-sync solo corre con fuente ComfyUI. Apagalo o cambiá la fuente.",
-                )
-            )
-        if not protagonists:
-            errors.append(
-                _error(
-                    "lip_sync",
-                    "El lip-sync está encendido, pero no hay un protagonista. Elegí uno o apagalo.",
                 )
             )
         if not (
@@ -418,6 +406,42 @@ def validate_generation(params: Any, *, voice_mode: str | None = None) -> list[d
         seen.add(mark)
         unique.append(item)
     return unique
+
+
+
+def ensure_runtime_services(params: Any) -> list[dict[str, Any]]:
+    """Start ComfyUI / Chatterbox if they are needed and down. Return errors if start fails."""
+    errors: list[dict[str, Any]] = []
+    source = str(getattr(params, "video_source", "") or "").strip()
+    voice_name = str(getattr(params, "voice_name", "") or "").strip()
+    settings = comfyui_director.comfyui_settings()
+    protagonists = director_characters.protagonists_from_settings(settings)
+
+    if source == "comfyui" and not comfyui_director.comfyui_is_healthy():
+        try:
+            with st.status("Arrancando ComfyUI…", expanded=True) as status:
+                st.write("Levantando el servidor en :8188…")
+                comfyui_director.ensure_comfyui_server(timeout=120)
+                status.update(label="ComfyUI listo", state="complete")
+        except Exception as exc:  # noqa: BLE001
+            tail = comfyui_director.comfyui_log_tail()
+            message = str(exc)
+            if tail and tail[-400:] not in message:
+                message = f"{message}\n{tail[-400:]}"
+            errors.append(_error("video_source", message))
+
+    needs_chatterbox = voice.is_chatterbox_voice(voice_name) or (
+        bool(protagonists) and source == "comfyui"
+    )
+    if needs_chatterbox and not _http_ok(_chatterbox_health_url()):
+        try:
+            with st.status("Arrancando Chatterbox…", expanded=True) as status:
+                st.write("Levantando el servidor de voz en :4123…")
+                comfyui_director.ensure_chatterbox_server(timeout=120)
+                status.update(label="Chatterbox listo", state="complete")
+        except Exception as exc:  # noqa: BLE001
+            errors.append(_error("voice", str(exc)))
+    return errors
 
 
 def map_runtime_error(error: str, stage: str | None = None) -> list[dict[str, Any]]:

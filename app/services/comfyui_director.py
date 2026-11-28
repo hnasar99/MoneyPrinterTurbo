@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import math
 import re
 import subprocess
@@ -74,6 +75,8 @@ def comfyui_settings() -> dict[str, Any]:
     section.setdefault("prompt_llm_model", OLLAMA_PROMPT_MODEL)
     section.setdefault("protagonists", "")
     section.setdefault("lip_sync", True)
+    section.setdefault("cast_mode", "generic")
+    section.setdefault("scene_durations", "")
     return section
 
 
@@ -553,13 +556,27 @@ def scene_prompt_via_llm(
     keep_ollama_loaded: bool = True,
     app_config=None,
 ) -> str:
+    mode = str(bible.get("cast_mode") or "").strip()
+    if mode == "institutional":
+        identity = (
+            "This is an institutional / b-roll video: show spaces, objects, typography, "
+            "landscapes or metaphorical images that illustrate the script. "
+            "Do NOT show people, faces, crowds, hands as a presenter or a portrait. "
+            "Keep lighting and palette consistent with the bible."
+        )
+        character_line = "(no people; institutional b-roll)"
+    else:
+        identity = (
+            "Keep the character identity, wardrobe, lighting, color palette and camera "
+            "language identical to the bible. Only the action may change."
+        )
+        character_line = bible.get("character") or "(unspecified)"
     instruction = f"""Rewrite the scene into ONE English visual prompt for MiniMax H3 (ComfyUI).
-Keep the character identity, wardrobe, lighting, color palette and camera language identical
-to the bible. Only the action may change. Do not add dialogue captions or watermarks.
-Return only the prompt, no quotes, no preamble.
+{identity}
+Do not add dialogue captions or watermarks. Return only the prompt, no quotes, no preamble.
 
 BIBLE
-Character: {bible.get('character') or '(unspecified)'}
+Character: {character_line}
 Style: {bible.get('style') or '(unspecified)'}
 Camera: {bible.get('camera') or '(unspecified)'}
 Avoid: {bible.get('negative_prompt') or 'none'}
@@ -655,6 +672,139 @@ def validate_ready() -> str | None:
     except requests.RequestException:
         return f"No pude conectar con ComfyUI en {url}. ¿Está corriendo en el puerto 8188?"
     return None
+
+
+COMFY_HOME = Path.home() / "Videos/ComfyUI"
+COMFY_PYTHON = (
+    COMFY_HOME / "FreeVideo-engine/envs/comfyui-a1d505773b6f7171/bin/python3"
+)
+COMFY_LOG = COMFY_HOME / "comfyui.log"
+
+
+def comfyui_log_tail(lines: int = 40) -> str:
+    path = COMFY_LOG
+    if not path.is_file():
+        return ""
+    try:
+        content = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return ""
+    return "\n".join(content[-lines:]).strip()
+
+
+def comfyui_is_healthy(timeout: float = 3.0) -> bool:
+    url = comfy_url()
+    try:
+        response = requests.get(f"{url}/system_stats", timeout=timeout)
+        return bool(response.ok)
+    except requests.RequestException:
+        return False
+
+
+def ensure_comfyui_server(timeout: float = 120.0) -> str:
+    """Start local ComfyUI on :8188 if it is down. Poll /system_stats until ready."""
+    url = comfy_url()
+    if comfyui_is_healthy():
+        return url
+    if not COMFY_PYTHON.is_file():
+        raise DirectorError(
+            f"No encuentro el Python de ComfyUI: {COMFY_PYTHON}. "
+            "Arrancalo a mano o revisá la instalación de FreeVideo."
+        )
+    COMFY_HOME.mkdir(parents=True, exist_ok=True)
+    log_handle = open(COMFY_LOG, "ab")
+    logger.info(f"starting ComfyUI with {COMFY_PYTHON} (log {COMFY_LOG})")
+    subprocess.Popen(
+        [
+            str(COMFY_PYTHON),
+            "main.py",
+            "--listen",
+            "127.0.0.1",
+            "--port",
+            "8188",
+        ],
+        stdout=log_handle,
+        stderr=log_handle,
+        start_new_session=True,
+        cwd=str(COMFY_HOME),
+    )
+    deadline = time.time() + max(15.0, float(timeout))
+    last_error = "timeout"
+    while time.time() < deadline:
+        if comfyui_is_healthy():
+            logger.info(f"ComfyUI ready at {url}")
+            return url
+        last_error = "aún no responde /system_stats"
+        time.sleep(1.0)
+    tail = comfyui_log_tail()
+    detail = f"{last_error}."
+    if tail:
+        detail += f" Últimas líneas de {COMFY_LOG}:\n{tail[-1200:]}"
+    raise DirectorError(
+        f"No pude arrancar ComfyUI en {url} ({timeout:.0f}s). {detail}"
+    )
+
+
+def apply_cast_mode_to_bible(
+    bible: dict[str, Any],
+    *,
+    subject: str = "",
+    script: str = "",
+) -> dict[str, Any]:
+    """When no catalog protagonist is selected, apply generic or institutional mode."""
+    from app.services import director_characters
+
+    settings = comfyui_settings()
+    if director_characters.protagonists_from_settings(settings):
+        return bible
+    mode = str(settings.get("cast_mode") or "generic").strip() or "generic"
+    bible = dict(bible)
+    bible["cast_mode"] = mode
+    bible["face_ref"] = ""
+    if mode == "institutional":
+        avoid = str(bible.get("negative_prompt") or "").strip()
+        extra = "people, faces, crowds, presenter, portrait, person walking towards camera"
+        bible["negative_prompt"] = f"{avoid}, {extra}" if avoid else extra
+        bible["character"] = ""
+        bible["character_name"] = ""
+        return bible
+    cached = str(settings.get("generic_character") or "").strip()
+    cache_key = str(settings.get("generic_character_subject") or "").strip()
+    topic = (subject or str(bible.get("title") or "") or str(bible.get("strategy") or "")).strip()
+    if cached and cache_key == topic:
+        bible["character"] = cached
+        bible["character_name"] = bible.get("character_name") or "Protagonista"
+        return bible
+    description = cached if cache_key == topic else ""
+    if not description:
+        prompt = (
+            "Invent ONE consistent fictional presenter for a short video.\n"
+            f"Topic: {topic or 'a professional explainer video'}\n"
+            f"Script excerpt: {(script or '')[:400]}\n"
+            "Reply with 40-70 English words: age, appearance, wardrobe, mood. "
+            "No name heading, no quotes, description only."
+        )
+        try:
+            invented, _, _ = complete_text(prompt, role="bible", keep_ollama_loaded=False)
+            invented = (invented or "").strip().strip('"')
+            if len(invented) > 40:
+                description = invented
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"generic character invent failed, using fallback: {exc}")
+        if not description:
+            description = (
+                "A 30-year-old Latin American presenter with short dark hair, light "
+                "stubble, olive skin, a rust-colored linen overshirt and a simple silver "
+                "chain, calm and approachable."
+            )
+        try:
+            config.update_config_nonblocking(config.comfyui, "generic_character", description)
+            config.update_config_nonblocking(config.comfyui, "generic_character_subject", topic)
+        except Exception:
+            pass
+    bible["character"] = description
+    bible["character_name"] = bible.get("character_name") or "Protagonista"
+    return bible
 
 
 def _snap_aspect(bible: dict[str, Any], video_aspect: VideoAspect | None) -> tuple[int, int]:
@@ -994,6 +1144,115 @@ def submit_minimax_clip(
     return saved, duration
 
 
+def _concat_director_clips(paths: list[Path], dest: Path) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if len(paths) == 1:
+        if paths[0].resolve() != dest.resolve():
+            shutil.copy2(paths[0], dest)
+        return dest
+    from app.services.video import concat_video_clips_with_ffmpeg
+
+    concat_video_clips_with_ffmpeg(
+        [str(path) for path in paths],
+        str(dest),
+        threads=2,
+        output_dir=str(dest.parent),
+    )
+    if not dest.is_file() or dest.stat().st_size < 1000:
+        raise DirectorError(f"No pude unir los clips de la escena: {dest}")
+    return dest
+
+
+def _resolve_scene_plan(
+    search_terms: list[str],
+    settings: dict[str, Any],
+    task_id: str,
+    audio_duration: float,
+) -> list[dict[str, Any]]:
+    from app.services.director_scenes import (
+        parse_saved_durations,
+        plan_scene_durations,
+        overrides_from_saved,
+        MAX_SCENE_SECONDS,
+        MIN_CLIP_SECONDS,
+        NARRATION_MARGIN,
+    )
+
+    terms = [str(term).strip() for term in search_terms if str(term).strip()]
+    saved = parse_saved_durations(settings.get("scene_durations"))
+    task_dir = Path(utils.task_dir(task_id))
+    script = ""
+    for name in ("script.txt", "script.md"):
+        path = task_dir / name
+        if path.is_file():
+            script = path.read_text(encoding="utf-8")
+            break
+    script_json = task_dir / "script.json"
+    if not script and script_json.is_file():
+        try:
+            payload = json.loads(script_json.read_text(encoding="utf-8"))
+            if isinstance(payload, dict):
+                script = str(payload.get("script") or payload.get("video_script") or "")
+        except Exception:
+            script = script
+
+    saved_terms = [item["term"] for item in saved]
+    if saved and (saved_terms == terms or (terms and len(saved) == len(terms))):
+        plan = []
+        for index, term in enumerate(terms or saved_terms):
+            item = saved[index]
+            plan.append(
+                {
+                    "index": index,
+                    "term": term,
+                    "text": "",
+                    "visual_only": False,
+                    "auto_seconds": item.get("auto_seconds") or item["seconds"],
+                    "seconds": item["seconds"],
+                    "manual": bool(item.get("manual")),
+                }
+            )
+    else:
+        plan = plan_scene_durations(
+            script,
+            terms,
+            overrides=overrides_from_saved(saved),
+        )
+
+    try:
+        from app.services.director_lipsync import load_audio_segments
+
+        audio = task_dir / "audio.mp3"
+        if audio.is_file() and plan:
+            segments = load_audio_segments(task_dir, audio)
+            if len(segments) == len(plan):
+                for scene, segment in zip(plan, segments):
+                    if scene.get("manual"):
+                        continue
+                    duration = float(segment.get("duration") or 0.0)
+                    if duration > 0:
+                        scene["seconds"] = max(
+                            float(scene["seconds"]),
+                            min(MAX_SCENE_SECONDS, duration + NARRATION_MARGIN),
+                        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(f"could not refine scene durations with TTS segments: {exc}")
+
+    if not plan and audio_duration > 0:
+        plan = [
+            {
+                "index": 0,
+                "term": (terms[0] if terms else "escena"),
+                "text": script,
+                "visual_only": False,
+                "auto_seconds": max(MIN_CLIP_SECONDS, float(audio_duration)),
+                "seconds": min(MAX_SCENE_SECONDS, max(MIN_CLIP_SECONDS, float(audio_duration))),
+                "manual": False,
+            }
+        ]
+    return plan
+
+
 def download_videos_on_demand(
     *,
     task_id: str,
@@ -1005,11 +1264,12 @@ def download_videos_on_demand(
     **_: Any,
 ) -> List[str]:
     from app.services import material as material_service
+    from app.services import director_scenes
 
     settings = comfyui_settings()
     bible = load_bible(settings.get("bible"))
-    if max_clip_duration:
-        bible["clip_seconds"] = min(5.0, max(3.0, float(max_clip_duration)))
+    preferred_clip = min(5.0, max(3.0, float(max_clip_duration or bible.get("clip_seconds") or 5.0)))
+    bible["clip_seconds"] = preferred_clip
     video_paths: list[str] = []
     material_sources: list[dict[str, Any]] = []
     try:
@@ -1029,6 +1289,17 @@ def download_videos_on_demand(
     protagonists = director_characters.protagonists_from_settings(settings)
     if len(protagonists) == 1:
         bible = director_characters.apply_character_to_bible(bible, protagonists[0])
+    elif not protagonists:
+        script_guess = ""
+        script_path = Path(utils.task_dir(task_id)) / "script.txt"
+        if script_path.is_file():
+            script_guess = script_path.read_text(encoding="utf-8")
+        bible = apply_cast_mode_to_bible(
+            bible,
+            subject=" ".join(str(term) for term in search_terms[:3]),
+            script=script_guess,
+        )
+
     previous_frame: str | None = bible.get("reference_image") or None
     if previous_frame and not Path(previous_frame).is_file():
         logger.warning(f"bible reference image is missing, first scene will be text-only: {previous_frame}")
@@ -1037,29 +1308,29 @@ def download_videos_on_demand(
     if face_ref and not Path(face_ref).is_file():
         logger.warning(f"bible face_ref is missing, clips will not use PuLID: {face_ref}")
         face_ref = ""
+    if not protagonists:
+        face_ref = ""
 
-    total = 0.0
-    scenes = [str(term).strip() for term in search_terms if str(term).strip()]
-    if not scenes:
+    plan = _resolve_scene_plan(list(search_terms), settings, task_id, required)
+    if not plan:
         raise DirectorError("No hay escenas o palabras clave para generar en ComfyUI.")
 
     try:
         prompts: list[str] = []
-        for index, scene in enumerate(scenes):
+        for index, scene in enumerate(plan):
             prompts.append(
                 scene_prompt_via_llm(
                     bible,
-                    scene,
-                    keep_ollama_loaded=index < len(scenes) - 1,
+                    scene["term"],
+                    keep_ollama_loaded=index < len(plan) - 1,
                 )
             )
         unload_ollama_models()
 
         previous_character = None
-        for index, (scene, prompt) in enumerate(zip(scenes, prompts), start=1):
-            output = Path(save_dir) / f"comfyui_{task_id}_{index:02d}.mp4"
+        for index, (scene, prompt) in enumerate(zip(plan, prompts), start=1):
             scene_char = (
-                director_characters.character_for_scene(scene, index, protagonists)
+                director_characters.character_for_scene(scene["term"], index, protagonists)
                 if protagonists
                 else None
             )
@@ -1084,56 +1355,82 @@ def download_videos_on_demand(
                         face_path=scene_face,
                         output_path=pulid_path,
                         bible=bible,
-                        scene=scene,
+                        scene=scene["term"],
                     )
                 )
-            saved, duration = submit_minimax_clip(
-                prompt=prompt,
-                bible=bible,
-                output_path=output,
-                first_frame_path=first_frame,
-                video_aspect=video_aspect,
+
+            sizes = director_scenes.clip_sizes_for_duration(
+                float(scene["seconds"]), preferred_clip
             )
-            video_paths.append(str(saved))
-            item = MaterialInfo(
-                provider="comfyui",
-                url=str(saved),
-                duration=int(max(1, round(duration))),
-                source_info={
-                    "provider": "comfyui",
-                    "scene": scene,
-                    "prompt": prompt,
-                    "bible": bible.get("path") or "",
-                },
-            )
-            try:
-                material_sources.append(
-                    material_service._material_source_record(item, str(saved))
+            scene_clips: list[Path] = []
+            for part, size in enumerate(sizes, start=1):
+                bible["clip_seconds"] = size
+                output = Path(save_dir) / f"comfyui_{task_id}_{index:02d}_{part:02d}.mp4"
+                saved, duration = submit_minimax_clip(
+                    prompt=prompt,
+                    bible=bible,
+                    output_path=output,
+                    first_frame_path=first_frame,
+                    video_aspect=video_aspect,
                 )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(f"failed to record comfyui source: {exc}")
-            previous_character = scene_char.slug if scene_char else None
-            if chain:
-                frame_path = Path(save_dir) / f"comfyui_{task_id}_{index:02d}_last.png"
+                scene_clips.append(Path(saved))
+                item = MaterialInfo(
+                    provider="comfyui",
+                    url=str(saved),
+                    duration=int(max(1, round(duration))),
+                    source_info={
+                        "provider": "comfyui",
+                        "scene": scene["term"],
+                        "prompt": prompt,
+                        "bible": bible.get("path") or "",
+                        "part": part,
+                        "target_seconds": scene["seconds"],
+                    },
+                )
                 try:
-                    previous_frame = str(extract_last_frame(str(saved), frame_path))
+                    material_sources.append(
+                        material_service._material_source_record(item, str(saved))
+                    )
                 except Exception as exc:  # noqa: BLE001
-                    logger.warning(f"last-frame extract failed, next clip will reopen the face: {exc}")
+                    logger.warning(f"failed to record comfyui source: {exc}")
+                if chain:
+                    frame_path = Path(save_dir) / f"comfyui_{task_id}_{index:02d}_{part:02d}_last.png"
+                    try:
+                        previous_frame = str(extract_last_frame(str(saved), frame_path))
+                        first_frame = previous_frame
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning(
+                            f"last-frame extract failed, next clip will reopen: {exc}"
+                        )
+                        previous_frame = None
+                        first_frame = None
+                else:
                     previous_frame = None
+                    first_frame = None
+
+            if len(scene_clips) == 1:
+                final_scene = scene_clips[0]
             else:
-                previous_frame = None
-            total += min(float(bible["clip_seconds"]), duration)
-            if total >= required:
-                break
+                final_scene = _concat_director_clips(
+                    scene_clips,
+                    Path(save_dir) / f"comfyui_{task_id}_{index:02d}.mp4",
+                )
+            video_paths.append(str(final_scene))
+            previous_character = scene_char.slug if scene_char else None
     finally:
         material_service._persist_material_sources(task_id, material_sources)
         unload_ollama_models()
-    if video_paths and bool(settings.get("lip_sync", True)) and (protagonists or bible.get("voice_ref")):
+
+    use_lipsync = (
+        bool(settings.get("lip_sync", True))
+        and bool(protagonists)
+        and str(bible.get("cast_mode") or "") != "institutional"
+    )
+    if video_paths and use_lipsync:
         from app.services.director_lipsync import lipsync_clips
 
         audio_path = Path(save_dir) / "audio.mp3"
         if not audio_path.is_file():
-            # MPT sometimes writes the narration next to the task, not the material folder.
             alt = Path(utils.task_dir(task_id)) / "audio.mp3"
             if alt.is_file():
                 audio_path = alt
@@ -1148,6 +1445,7 @@ def download_videos_on_demand(
             logger.warning(f"lip-sync skipped, no audio at {audio_path}")
     logger.success(f"generated {len(video_paths)} ComfyUI clips")
     return video_paths
+
 
 
 CLONED_VOICE_NAME = "chatterbox:cloned-Female"

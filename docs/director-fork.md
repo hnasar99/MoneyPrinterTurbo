@@ -78,7 +78,7 @@ En la pestaña **🎬 Personajes**:
 1. Leé la nota de consentimiento. Subí un video, una foto o pegá una URL (inicio y fin opcionales).
 2. Pulsá **🎬 Detectar personas**. InsightFace agrupa una miniatura por persona. Si hay audio, un diarizado liviano (CAM++ ONNX, ~29 MB, sin token de Hugging Face) arma una muestra por locutor y trata de asignarla a la cara según quién está en cuadro. Si no alcanza, queda el recorte manual inicio/fin y podés asignar la voz a mano, con previa.
 3. Ponéle un nombre a cada persona y guardala. Cada una vive en `bibles/characters/<slug>/` con un `character.toml` (nombre, `face_ref`, `voice_ref`, fecha, origen). El catálogo se ve como una grilla de íconos; se puede renombrar o borrar.
-4. En **🎬 Generar video**, con la fuente ComfyUI, elegí **🎬 Protagonistas**. Con uno, se usan su cara (PuLID) y su voz (Chatterbox). Con dos o más, el guion va en réplicas `Nombre:` y se alternan planos y voces. No hay dos caras en el mismo cuadro ni lip-sync.
+4. En **🎬 Generar video**, con la fuente ComfyUI, elegí **🎬 Protagonistas** o, si no hay ninguno, **🎬 Sin protagonista:** *Protagonista genérico* (el LLM inventa uno coherente, sin PuLID) o *Video institucional* (imágenes alusivas, sin personas, lip-sync apagado). Con un personaje del catálogo se usan su cara (PuLID) y su voz (Chatterbox). Con dos o más, el guion va en réplicas `Nombre:`.
 
 Chatterbox Multilingual (español) sigue en un venv aparte (`~/Videos/chatterbox/.venv`) y un servidor local en `http://127.0.0.1:4123`. Si elegís protagonistas, el WebUI selecciona **🎬 Chatterbox (voz clonada)**. También podés seguir usando `voice_ref` / `face_ref` en la biblia si no hay protagonistas.
 
@@ -113,6 +113,11 @@ Corre en un venv aparte (`~/Videos/musetalk/.venv`) y un servidor local en `http
 En **🎬 Generar video**, con un protagonista elegido, el interruptor **🎬 Lip-sync** queda encendido por defecto (se puede apagar). Arranque manual: `sh ~/Videos/MoneyPrinterTurbo/scripts/musetalk_serve.sh`.
 
 El venv usa Python 3.10, torch 2.0.1+cu118, mmcv 2.0.1 y mmpose 1.1.0, con `--version v15 --use_float16 --batch_size 4`. Dejá `setuptools==70.3.0`: desde setuptools 82 ya no está `pkg_resources` y mmpose no arranca. Los pesos viven en `~/Videos/musetalk/models` (no se commitean).
+
+
+Si ComfyUI no está en :8188 al pulsar **Generar video**, el fork lo arranca solo (`~/Videos/ComfyUI`, puerto 8188) y espera hasta 120 s (`/system_stats`). Lo mismo con Chatterbox en :4123 si hace falta una voz clonada. Si el arranque falla, el campo queda en rojo y se muestra el final del log.
+
+**🎬 Duración por escena:** cada escena calcula su duración *antes* de generar, a partir de su propio texto de narración (no un valor único). Las escenas solo visuales llevan un margen corto. Se puede ajustar a mano. Arriba se ve la duración total estimada y el tiempo de render (~139 s por clip MiniMax de ~3 s en esta máquina; ~269 s por ~5.4 s con lip-sync). Cada job MiniMax dura 3–5 s; si la escena es más larga, se encadenan clips (máx. 12 por escena / 60 s). El «Clip Duration» original de MPT es el máximo por clip de stock, no el total del video.
 
 ## Errores al generar
 

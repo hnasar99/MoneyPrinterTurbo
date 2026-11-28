@@ -11,7 +11,8 @@ import streamlit as st
 from webui import generate_preflight
 
 from app.config import config
-from app.services import comfyui_director, director_characters, director_face
+from app.services import comfyui_director, director_characters, director_face, director_scenes
+from app.utils import utils
 
 
 def _persist(key: str, value) -> None:
@@ -25,6 +26,86 @@ def _provider_options() -> dict[str, str]:
         "openrouter": "OpenRouter (gratis)",
         "configured": "Proveedor ya configurado",
     }
+
+
+
+def _terms_from_params(params) -> list[str]:
+    terms = getattr(params, "video_terms", None)
+    if isinstance(terms, (list, tuple)):
+        return [str(term).strip() for term in terms if str(term).strip()]
+    if terms:
+        return utils.split_comma_separated_terms(str(terms))
+    return []
+
+
+def _render_scene_duration_editor(params, *, lip_sync: bool, pulid: bool) -> None:
+    terms = _terms_from_params(params)
+    script = str(getattr(params, "video_script", "") or "")
+    if not terms and not script.strip():
+        return
+    voice_rate = float(getattr(params, "voice_rate", 1.0) or 1.0)
+    settings = comfyui_director.comfyui_settings()
+    saved = director_scenes.parse_saved_durations(settings.get("scene_durations"))
+    overrides = {}
+    saved_terms = [item["term"] for item in saved]
+    if saved and terms and (saved_terms == terms or len(saved) == len(terms)):
+        # Keep previous manual edits; auto values recalculate from the script.
+        for item in saved:
+            if item.get("manual"):
+                overrides[item["term"]] = item["seconds"]
+    plan = director_scenes.plan_scene_durations(
+        script, terms, voice_rate=voice_rate, overrides=overrides
+    )
+    st.markdown('<div class="director-fork-marker"></div>', unsafe_allow_html=True)
+    st.caption("Nuevo (fork director)")
+    st.markdown("**🎬 Duración por escena**")
+    st.caption(
+        "Se calcula antes de generar, según el texto de narración de *cada* escena "
+        "(no es un único valor para todas). Las escenas solo visuales llevan un margen corto. "
+        "Podés corregir los segundos a mano."
+    )
+    import hashlib
+    signature = hashlib.md5("|".join(scene["term"] for scene in plan).encode()).hexdigest()[:8]
+    updated = []
+    for scene in plan:
+        left, mid, right = st.columns([3.2, 1.2, 1.2])
+        with left:
+            label = scene["term"] if len(scene["term"]) <= 80 else scene["term"][:77] + "…"
+            st.markdown(f"• {label}")
+            if scene.get("visual_only"):
+                st.caption("Sin narración (solo imagen).")
+        with mid:
+            value = st.number_input(
+                "Segundos",
+                min_value=float(director_scenes.MIN_CLIP_SECONDS),
+                max_value=float(director_scenes.MAX_SCENE_SECONDS),
+                value=float(scene["seconds"]),
+                step=0.5,
+                key=f"director_scene_sec_{signature}_{scene['index']}",
+                label_visibility="collapsed",
+            )
+        with right:
+            st.caption(f"auto {scene['auto_seconds']:.1f} s")
+        manual = abs(float(value) - float(scene["auto_seconds"])) > 0.05
+        updated.append(
+            {
+                "term": scene["term"],
+                "seconds": float(value),
+                "manual": manual,
+                "auto_seconds": scene["auto_seconds"],
+            }
+        )
+    _persist("scene_durations", __import__("json").dumps(updated, ensure_ascii=False))
+    estimate = director_scenes.estimate_render_seconds(
+        updated, lip_sync=lip_sync, pulid=pulid
+    )
+    st.info(
+        f"Duración estimada del video: **{director_scenes.format_duration_label(estimate['video_seconds'])}**. "
+        f"Render estimado: **~{estimate['minutes']} min** "
+        f"({estimate['clips']} clips MiniMax de 3–5 s"
+        f"{', con lip-sync' if lip_sync else ''}{', con PuLID' if pulid else ''}). "
+        "Referencia en esta máquina: ~139 s por clip MiniMax, ~269 s por ~5.4 s con lip-sync."
+    )
 
 
 def render(params) -> None:
@@ -210,13 +291,14 @@ def render(params) -> None:
 
     st.markdown("**🎬 Protagonistas**")
     characters = director_characters.list_characters()
+    selected: list[str] = []
     if not characters:
         st.caption(
             "Todavía no hay personajes en el catálogo. Crealos en la pestaña "
-            "🎬 Personajes y después elegilos acá."
+            "🎬 Personajes y después elegilos acá. Mientras tanto podés generar "
+            "con un protagonista genérico o un video institucional."
         )
         _persist("protagonists", "")
-        _persist("lip_sync", False)
     else:
         labels = {char.slug: char.name for char in characters}
         saved = [
@@ -234,7 +316,7 @@ def render(params) -> None:
             help=(
                 "Opcional. Con uno, se usa su cara (PuLID) y su voz (Chatterbox). "
                 "Con dos o más, se alternan los planos y las réplicas (estilo diálogo). "
-                "No hay dos caras en el mismo cuadro. El lip-sync se aplica por escena."
+                "Sin ninguno, elegí abajo un protagonista genérico o un video institucional."
             ),
         )
         _persist("protagonists", ",".join(selected))
@@ -260,12 +342,55 @@ def render(params) -> None:
                     "escena muestra a una sola persona, alternando."
                 )
         generate_preflight.field_caption("protagonists")
-        # Lip-sync defaults to on when there is a protagonist (Chatterbox voice).
+
+    if not selected:
+        st.markdown('<div class="director-fork-marker"></div>', unsafe_allow_html=True)
+        st.caption("Nuevo (fork director)")
+        mode_labels = {
+            "generic": "Protagonista genérico",
+            "institutional": "Video institucional (imágenes alusivas)",
+        }
+        saved_mode = str(settings.get("cast_mode") or "generic")
+        if saved_mode not in mode_labels:
+            saved_mode = "generic"
+        if "director_cast_mode" not in st.session_state:
+            st.session_state["director_cast_mode"] = saved_mode
+        mode = st.radio(
+            "🎬 Sin protagonista:",
+            options=["generic", "institutional"],
+            format_func=lambda value: mode_labels[value],
+            key="director_cast_mode",
+            horizontal=True,
+            help=(
+                "Genérico: el LLM inventa un personaje coherente y lo repite en todas "
+                "las escenas, sin PuLID, con la cadena MiniMax normal. "
+                "Institucional: planos alusivos al guion, sin personas; narración con "
+                "el TTS habitual y lip-sync apagado."
+            ),
+        )
+        _persist("cast_mode", mode)
+        if mode == "generic":
+            st.caption(
+                "El modelo inventa un personaje genérico y lo mantiene en cada escena. "
+                "Sin clonado de cara (PuLID)."
+            )
+        else:
+            st.caption(
+                "Video institucional: imágenes alusivas al guion, sin personas. "
+                "La locución usa el TTS que hayas elegido. El lip-sync se apaga."
+            )
+        st.session_state["director_lip_sync"] = False
+        st.session_state.pop("director_lip_sync_touched", None)
+        _persist("lip_sync", False)
+        st.caption("🎬 Lip-sync: apagado (hace falta un protagonista del catálogo).")
+        lip_sync_on = False
+        pulid_on = False
+    else:
         if selected and not st.session_state.get("director_lip_sync_touched"):
             st.session_state["director_lip_sync"] = True
         lip_sync = st.checkbox(
             "🎬 Lip-sync",
-            value=bool(st.session_state.get("director_lip_sync", bool(selected))),
+            value=bool(st.session_state.get("director_lip_sync", True)),
             key="director_lip_sync",
             help=(
                 "Después de MiniMax, MuseTalk 1.5 sincroniza la boca con el audio "
@@ -277,6 +402,15 @@ def render(params) -> None:
         )
         _persist("lip_sync", bool(lip_sync))
         generate_preflight.field_caption("lip_sync")
+        lip_sync_on = bool(lip_sync)
+        pulid_on = False
+        for slug in selected:
+            char = director_characters.load_character(slug)
+            if char and char.face_ref:
+                pulid_on = True
+                break
+
+    _render_scene_duration_editor(params, lip_sync=lip_sync_on, pulid=pulid_on)
 
     has_selection = bool(str(settings.get("protagonists") or "").strip())
     existing = comfyui_director.current_voice_ref()
