@@ -21,6 +21,7 @@ from loguru import logger
 from app.config import config
 from app.models.schema import MaterialInfo, VideoAspect
 from app.utils import utils
+from app.services import generation_progress
 
 NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
@@ -1328,6 +1329,15 @@ def download_videos_on_demand(
         unload_ollama_models()
 
         previous_character = None
+        total_scenes = len(plan)
+        total_minimax_clips = 0
+        for scene in plan:
+            sizes = director_scenes.clip_sizes_for_duration(
+                float(scene["seconds"]), preferred_clip
+            )
+            total_minimax_clips += len(sizes)
+        finished_minimax = 0
+
         for index, (scene, prompt) in enumerate(zip(plan, prompts), start=1):
             scene_char = (
                 director_characters.character_for_scene(scene["term"], index, protagonists)
@@ -1364,6 +1374,21 @@ def download_videos_on_demand(
             )
             scene_clips: list[Path] = []
             for part, size in enumerate(sizes, start=1):
+                remaining = max(0, total_minimax_clips - finished_minimax)
+                eta = remaining * float(director_scenes.SMOKE_MINIMAX_SECONDS)
+                generation_progress.detail(
+                    scene_index=index,
+                    scene_total=total_scenes,
+                    clip_index=part,
+                    clip_total=len(sizes),
+                    clip_overall=finished_minimax + 1,
+                    clip_overall_total=total_minimax_clips,
+                    eta_seconds=round(eta, 1),
+                    message=(
+                        f"MiniMax escena {index}/{total_scenes}, "
+                        f"clip {part}/{len(sizes)}"
+                    ),
+                )
                 bible["clip_seconds"] = size
                 output = Path(save_dir) / f"comfyui_{task_id}_{index:02d}_{part:02d}.mp4"
                 saved, duration = submit_minimax_clip(
@@ -1374,6 +1399,7 @@ def download_videos_on_demand(
                     video_aspect=video_aspect,
                 )
                 scene_clips.append(Path(saved))
+                finished_minimax += 1
                 item = MaterialInfo(
                     provider="comfyui",
                     url=str(saved),

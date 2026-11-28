@@ -118,6 +118,8 @@ Si MuseTalk falla en un clip (no detecta cara, perfil muy cerrado, error HTTP, c
 
 **🎬 Retomar:** si una tarea ya tiene los clips de escena y `audio.mp3`, el botón en el administrador de tareas (y `app.services.director_resume.resume_from_materials`) continúa desde ahí: lip-sync con fallback y el combine habitual, **sin volver a renderizar MiniMax**.
 
+En **🎬 Generar video**, el progreso queda **arriba del formulario** (etapa, escena/clip N de M, tiempo transcurrido y ETA, lip-sync por clip con el motivo en castellano, avisos). El log técnico va en **Detalle técnico**. Si la tarea falla y hay materiales, **🎬 Retomar** aparece junto al error. Si el guion está en español y la voz es en inglés (por ejemplo `en-AU-…`), un aviso en rojo lo bloquea y ofrece cambiar a `es-AR-TomasNeural` (o a Chatterbox si el protagonista tiene muestra de voz).
+
 
 
 Si ComfyUI no está en :8188 al pulsar **Generar video**, el fork lo arranca solo (`~/Videos/ComfyUI`, puerto 8188) y espera hasta 120 s (`/system_stats`). Lo mismo con Chatterbox en :4123 si hace falta una voz clonada. Si el arranque falla, el campo queda en rojo y se muestra el final del log.

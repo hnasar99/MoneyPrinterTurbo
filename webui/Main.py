@@ -68,6 +68,7 @@ from app.services import (
 )
 from webui import director_panel
 from webui import generate_preflight
+from webui import generation_panel
 from app.services import elevenlabs_music as elevenlabs_music_service
 from app.services import sonilo as sonilo_service
 from app.services import state as sm
@@ -2080,15 +2081,8 @@ def render_onboarding_tour():
 
 
 def _render_generation_logs(task_id):
-    """渲染后台任务日志快照，不从工作线程访问 Streamlit 会话状态。"""
-    if config.ui.get("hide_log", False):
-        return
-
-    log_records = webui_task.get_task_logs(task_id)
-    if not log_records:
-        return
-
-    st.code("\n".join(log_records))
+    """日志 técnicos en un expander, sin tocar session_state desde el worker."""
+    generation_panel.render_technical_logs(task_id)
 
 
 def _current_generation_task_id():
@@ -2119,29 +2113,22 @@ def _generation_is_busy(task_id):
 def _render_generation_activity(task):
     activity = task.get("generation_activity") or {}
     phase = activity.get("phase", "")
-    labels = {
-        "queued": "Generation Waiting In Queue",
-        "preparing": "Generation Preparing",
-        "script": "Generation Writing Script",
-        "terms": "Generation Preparing Terms",
-        "audio": "Generation Preparing Audio",
-        "subtitle": "Generation Preparing Subtitles",
-        "materials": "Generation Preparing Materials",
-        "submitting": "Generation Submitting",
-        "checking": "Generation Checking",
-        "remote_queued": "Generation Remote Queued",
-        "generating": "Generation Remote Running",
-        "generated": "Generation Remote Completed",
-        "downloading": "Generation Downloading",
-        "verifying": "Generation Verifying",
-        "rendering": "Generation Rendering",
-    }
-    st.info(tr(labels.get(phase, "Generating Video")))
+    st.info(f"🎬 {generation_panel.stage_label(phase)}")
+    generation_panel.render_stage_list(activity)
     now = time.time()
     started = (task.get("generation_submitted_at") or task.get("generation_started_at")
                or activity.get("started_at") or now)
-    elapsed = max(0, int(now - float(started)))
-    st.caption(tr("Generation Elapsed").format(time=f"{elapsed // 60:02d}:{elapsed % 60:02d}"))
+    elapsed = max(0, int(now - float(started or now)))
+    eta = activity.get("eta_seconds")
+    timing = f"Transcurrido {generation_panel.format_clock(elapsed)}"
+    if eta is not None and str(eta) != "":
+        try:
+            timing += f"  ·  ETA {generation_panel.format_clock(float(eta))}"
+        except (TypeError, ValueError):
+            pass
+    st.caption(timing)
+    if activity.get("message"):
+        st.caption(str(activity["message"]))
     if phase in {"submitting", "remote_queued", "generating", "checking"}:
         st.caption(tr("Generation Long Wait Hint"))
         if activity.get("retrying"):
@@ -2171,6 +2158,9 @@ def _render_generation_task_snapshot(task_id, task):
             progress,
             text=f"{tr('Task Progress')}: {progress}%",
         )
+        status = generation_panel.load_lipsync_status(task_id, task)
+        generation_panel.render_task_warnings(task, status)
+        generation_panel.render_lipsync_rows(status)
         _render_generation_logs(task_id)
         return
 
@@ -2193,9 +2183,12 @@ def _render_generation_task_snapshot(task_id, task):
             error = tr(error_key)
             if request_id := error_params.get("request_id"):
                 error += f" ({tr('Aigei Request ID')} {request_id})"
-        mapped = generate_preflight.remember_runtime_failure(
-            error, stage=task.get("failed_stage")
-        )
+        if task.get("_from_disk"):
+            mapped = []
+        else:
+            mapped = generate_preflight.remember_runtime_failure(
+                error, stage=task.get("failed_stage")
+            )
         if mapped:
             message = mapped[0]["message"]
             st.error(message)
@@ -2204,43 +2197,44 @@ def _render_generation_task_snapshot(task_id, task):
             # Keep the backend reason, but never dump a stack trace in the UI.
             brief = error.split("Traceback", 1)[0].strip()
             st.error(f"{message}: {brief}" if brief else message)
+        if generation_panel.can_resume_task(task_id):
+            if st.button(
+                "🎬 Retomar",
+                key=f"director_resume_failed_{task_id}",
+                type="primary",
+                help="Continúa desde los clips y el audio ya generados, sin volver a renderizar MiniMax.",
+            ):
+                _queue_task_resume(task_id, subject=task.get("video_subject"))
         activity = task.get("generation_activity") or {}
         if activity.get("remote_id"):
             st.warning(tr("Generation Existing Task Hint").format(task_id=activity["remote_id"]))
+        status = generation_panel.load_lipsync_status(task_id, task)
+        generation_panel.render_task_warnings(task, status)
+        generation_panel.render_lipsync_rows(status)
         if not video_files:
             _render_generation_logs(task_id)
             return
     elif state != const.TASK_STATE_COMPLETE or not video_files:
         st.error(tr("Video Generation Failed"))
+        if generation_panel.can_resume_task(task_id):
+            if st.button(
+                "🎬 Retomar",
+                key=f"director_resume_incomplete_{task_id}",
+                type="primary",
+                help="Continúa desde los clips y el audio ya generados, sin volver a renderizar MiniMax.",
+            ):
+                _queue_task_resume(task_id, subject=task.get("video_subject"))
+        status = generation_panel.load_lipsync_status(task_id, task)
+        generation_panel.render_task_warnings(task, status)
+        generation_panel.render_lipsync_rows(status)
         _render_generation_logs(task_id)
         return
 
     if state == const.TASK_STATE_COMPLETE:
         st.success(tr("Video Generation Completed"))
-    for warning in task.get("warnings") or []:
-        if isinstance(warning, Mapping) and warning.get("code") == "batch_materials_reused":
-            st.warning(
-                tr("Batch Material Reuse Warning").format(
-                    index=warning.get("video_index", ""), count=warning.get("count", 0)
-                )
-            )
-        elif isinstance(warning, Mapping) and warning.get("code") == "sonilo_bgm_failed":
-            st.warning(
-                tr("Sonilo BGM Fallback Warning").format(
-                    index=warning.get("video_index", "")
-                )
-            )
-        elif (
-            isinstance(warning, Mapping)
-            and warning.get("code") == "elevenlabs_bgm_failed"
-        ):
-            st.warning(
-                tr("ElevenLabs BGM Fallback Warning").format(
-                    index=warning.get("video_index", "")
-                )
-            )
-        else:
-            st.warning(str(warning))
+    status = generation_panel.load_lipsync_status(task_id, task)
+    generation_panel.render_task_warnings(task, status)
+    generation_panel.render_lipsync_rows(status)
 
     available_videos = [
         (index, url)
@@ -2335,9 +2329,60 @@ def _render_running_generation_task(task_id):
             st.rerun(scope="app")
 
 
+def _synthesize_disk_task(task_id):
+    """Rebuild a minimal task snapshot from disk after a WebUI restart."""
+    task_path = utils.task_dir(task_id)
+    video = _find_final_task_video(task_path)
+    status = generation_panel.load_lipsync_status(task_id)
+    if video:
+        return {
+            "task_id": task_id,
+            "state": const.TASK_STATE_COMPLETE,
+            "progress": 100,
+            "videos": [video],
+            "lipsync_status": status,
+        }
+    if generation_panel.can_resume_task(task_id):
+        return {
+            "task_id": task_id,
+            "state": const.TASK_STATE_FAILED,
+            "progress": 40,
+            "error": (
+                "La última generación no terminó. "
+                "Podés retomar desde los clips y el audio que ya están."
+            ),
+            "failed_stage": "pipeline",
+            "lipsync_status": status,
+            "_from_disk": True,
+        }
+    return None
+
+
+def _latest_attention_task_id():
+    current = _current_generation_task_id()
+    if current:
+        return current
+    try:
+        summaries = _collect_task_summaries(limit=10)
+    except Exception:
+        return ""
+    for task in summaries:
+        task_id = task.get("task_id") or ""
+        if not task_id:
+            continue
+        key = _task_state_filter_key(task)
+        if key == "processing":
+            return task_id
+        if key == "failed" or (
+            not task.get("video_file") and generation_panel.can_resume_task(task_id)
+        ):
+            return task_id
+    return ""
+
+
 def _render_current_generation_task():
-    """在生成按钮下方恢复当前页面最近提交任务的可查询 UI。"""
-    task_id = _current_generation_task_id()
+    """Panel de progreso / error de la tarea actual o de la última que falló."""
+    task_id = _current_generation_task_id() or _latest_attention_task_id()
     if not task_id:
         return
 
@@ -2352,15 +2397,23 @@ def _render_current_generation_task():
         return
 
     if not task and not webui_task.is_generation_active(task_id):
-        st.warning(tr("Generation Task Unavailable"))
+        disk = _synthesize_disk_task(task_id)
+        if disk:
+            with st.container():
+                st.markdown('<div class="director-fork-marker"></div>', unsafe_allow_html=True)
+                st.caption("Nuevo (fork director)")
+                _render_generation_task_snapshot(task_id, disk)
+            return
         return
     state = _normalize_task_state((task or {}).get("state"))
-    if state in {const.TASK_STATE_COMPLETE, const.TASK_STATE_FAILED}:
-        _remove_active_generation_task(task_id)
-        _render_generation_task_snapshot(task_id, task)
-        return
-
-    _render_running_generation_task(task_id)
+    with st.container():
+        st.markdown('<div class="director-fork-marker"></div>', unsafe_allow_html=True)
+        st.caption("Nuevo (fork director)")
+        if state in {const.TASK_STATE_COMPLETE, const.TASK_STATE_FAILED}:
+            _remove_active_generation_task(task_id)
+            _render_generation_task_snapshot(task_id, task)
+            return
+        _render_running_generation_task(task_id)
 
 
 def get_llm_provider_tips(provider_id, **kwargs):
@@ -8509,6 +8562,7 @@ def _render_audio_settings(panel, params):
                     accept_new_options=selected_tts_server == "minimax-tts",
                 )
                 generate_preflight.field_caption("voice")
+                generate_preflight.render_voice_language_fix(key="director_fix_voice_language_field")
 
                 if selected_tts_server == "minimax-tts":
                     custom_voice_id = str(voice_name or "").strip()
@@ -9362,6 +9416,7 @@ def _render_generation_controls(
 
     _render_settings_transfer(params)
 
+    _render_protagonist_line()
     generation_busy = _generation_is_busy(_current_generation_task_id())
     start_button = st.button(
         tr("Generating Video") if generation_busy else tr("Generate Video"),
@@ -9847,7 +9902,6 @@ def _render_generation_controls(
         if webui_task.is_generation_active(task_id):
             st.rerun()
 
-    _render_current_generation_task()
     return start_button
 
 
@@ -9887,9 +9941,50 @@ def _render_application():
         _render_generate_video_tab()
 
 
+def _sync_voice_language_from_session():
+    from app.services import comfyui_director, director_characters
+
+    script = str(st.session_state.get("video_script") or "")
+    server = str(
+        st.session_state.get("tts_server_select")
+        or config.ui.get("tts_server")
+        or "azure-tts-v1"
+    )
+    voice_name = str(
+        st.session_state.get(f"speech_synthesis_select_{server}")
+        or config.ui.get("voice_name")
+        or ""
+    )
+    protagonists = director_characters.protagonists_from_settings(
+        comfyui_director.comfyui_settings()
+    )
+    generate_preflight.sync_voice_language_error(script, voice_name, protagonists)
+
+
+def _render_protagonist_line():
+    from app.services import comfyui_director, director_characters
+
+    settings = comfyui_director.comfyui_settings()
+    characters = director_characters.protagonists_from_settings(settings)
+    with st.container():
+        st.markdown('<div class="director-fork-marker"></div>', unsafe_allow_html=True)
+        st.caption("Nuevo (fork director)")
+        if characters:
+            names = ", ".join(char.name for char in characters)
+            label = "Protagonista" if len(characters) == 1 else "Protagonistas"
+            st.markdown(f"**🎬 {label}:** {names}")
+            return
+        mode = str(settings.get("cast_mode") or "generic")
+        kind = "video institucional" if mode == "institutional" else "protagonista genérico"
+        st.markdown(f"**🎬 Sin protagonista** ({kind})")
+
+
 def _render_generate_video_tab():
+    _sync_voice_language_from_session()
     generate_preflight.inject_styles()
     generate_preflight.render_summary()
+    generate_preflight.render_voice_language_fix()
+    _render_current_generation_task()
     with st.container(key="main_settings_grid"):
         panel = st.columns(4)
     left_panel = panel[0]

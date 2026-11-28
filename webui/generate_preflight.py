@@ -12,6 +12,7 @@ import streamlit as st
 from app.config import config
 from app.services import comfyui_director
 from app.services import director_characters
+from app.services import script_language
 from app.services import voice
 
 SESSION_KEY = "director_field_errors"
@@ -118,6 +119,72 @@ def set_errors(errors: list[dict[str, Any]] | None) -> None:
 
 def clear_errors() -> None:
     st.session_state.pop(SESSION_KEY, None)
+
+
+def _drop_code(errors: list[dict[str, Any]], code: str) -> list[dict[str, Any]]:
+    return [item for item in errors if item.get("code") != code]
+
+
+def voice_language_error(
+    script: str,
+    voice_name: str,
+    protagonists: list | None = None,
+) -> dict[str, Any] | None:
+    fix = script_language.suggested_voice_fix(script, voice_name, protagonists)
+    if not fix:
+        return None
+    item = _error(
+        "voice",
+        script_language.mismatch_message(
+            fix["script_lang"], fix["voice_lang"], voice_name
+        ),
+    )
+    item["code"] = "voice_language"
+    item["fix"] = fix
+    return item
+
+
+def sync_voice_language_error(
+    script: str,
+    voice_name: str,
+    protagonists: list | None = None,
+) -> dict[str, Any] | None:
+    """Keep a live voice/language error without wiping other preflight messages."""
+    errors = _drop_code(get_errors(), "voice_language")
+    item = voice_language_error(script, voice_name, protagonists)
+    if item:
+        errors.append(item)
+    set_errors(errors or None)
+    return item
+
+
+def apply_voice_language_fix(fix: dict[str, Any] | None = None) -> None:
+    fix = fix or {}
+    st.session_state["voice_mode_control"] = "tts"
+    if fix.get("kind") == "chatterbox":
+        st.session_state["tts_server_select"] = "chatterbox"
+        st.session_state["speech_synthesis_select_chatterbox"] = (
+            comfyui_director.CLONED_VOICE_NAME
+        )
+    else:
+        st.session_state["tts_server_select"] = "azure-tts-v1"
+        st.session_state["speech_synthesis_select_azure-tts-v1"] = (
+            fix.get("voice") or script_language.SPANISH_AZURE_VOICE
+        )
+    set_errors(_drop_code(get_errors(), "voice_language") or None)
+
+
+def render_voice_language_fix(*, key: str = "director_fix_voice_language") -> None:
+    item = next((row for row in get_errors() if row.get("code") == "voice_language"), None)
+    if not item:
+        return
+    fix = item.get("fix") or {}
+    label = fix.get("label") or f"🎬 Usar voz {script_language.SPANISH_AZURE_VOICE_LABEL}"
+    if not label:
+        return
+    if st.button(label, key=key, type="primary"):
+        apply_voice_language_fix(fix)
+        st.rerun()
 
 
 def inject_styles() -> None:
@@ -395,6 +462,10 @@ def validate_generation(params: Any, *, voice_mode: str | None = None) -> list[d
                         + ". Agregá réplicas `Nombre:` para cada protagonista.",
                     )
                 )
+
+    lang_error = voice_language_error(script, voice_name, protagonists)
+    if lang_error:
+        errors.append(lang_error)
 
     # Deduplicate identical messages.
     unique: list[dict[str, Any]] = []
