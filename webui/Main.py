@@ -9934,7 +9934,7 @@ def _render_application():
     with tab_characters:
         director_panel.render_characters()
     with tab_scenes:
-        director_panel.render_placeholder_scenes()
+        director_panel.render_scenes()
     with tab_improve:
         director_panel.render_placeholder_improve()
     with tab_generate:
@@ -9962,7 +9962,7 @@ def _sync_voice_language_from_session():
 
 
 def _render_protagonist_line():
-    from app.services import comfyui_director, director_characters
+    from app.services import comfyui_director, director_characters, director_scene_photos
 
     settings = comfyui_director.comfyui_settings()
     characters = director_characters.protagonists_from_settings(settings)
@@ -9973,10 +9973,16 @@ def _render_protagonist_line():
             names = ", ".join(char.name for char in characters)
             label = "Protagonista" if len(characters) == 1 else "Protagonistas"
             st.markdown(f"**🎬 {label}:** {names}")
-            return
-        mode = str(settings.get("cast_mode") or "generic")
-        kind = "video institucional" if mode == "institutional" else "protagonista genérico"
-        st.markdown(f"**🎬 Sin protagonista** ({kind})")
+        else:
+            mode = str(settings.get("cast_mode") or "generic")
+            kind = "video institucional" if mode == "institutional" else "protagonista genérico"
+            st.markdown(f"**🎬 Sin protagonista** ({kind})")
+        photos_dir = settings.get("scene_photos_dir") or director_scene_photos.photos_dir()
+        summary = director_scene_photos.summary_text(photos_dir)
+        if summary:
+            st.markdown(f"**🎬 Fotos de escena:** {summary}")
+        else:
+            st.caption("🎬 Fotos de escena: ninguna (se suben en la pestaña 🎬 Escenas)")
 
 
 def _render_generate_video_tab():

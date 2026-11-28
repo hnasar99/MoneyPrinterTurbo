@@ -423,15 +423,127 @@ def render(params) -> None:
         st.image(existing_face, width=160)
 
 
-def render_placeholder_scenes() -> None:
+def _scene_photos_folder():
+    from app.services import director_scene_photos
+
+    folder = director_scene_photos.photos_dir()
+    _persist("scene_photos_dir", str(folder))
+    return folder
+
+
+def _uploader_nonce(kind: str) -> int:
+    key = f"director_scene_photo_nonce_{kind}"
+    return int(st.session_state.get(key) or 0)
+
+
+def _bump_uploader(kind: str) -> None:
+    key = f"director_scene_photo_nonce_{kind}"
+    st.session_state[key] = _uploader_nonce(kind) + 1
+
+
+def _save_scene_upload(upload, *, scene_index: int | None = None, background: bool = False) -> None:
+    from app.services import director_scene_photos
+
+    folder = _scene_photos_folder()
+    director_scene_photos.save_upload(
+        data=upload.getvalue(),
+        filename=getattr(upload, "name", "photo.png") or "photo.png",
+        folder=folder,
+        scene_index=scene_index,
+        background=background,
+    )
+
+
+def render_scenes() -> None:
+    from app.services import director_scene_photos
+
     st.markdown('<div class="director-fork-marker"></div>', unsafe_allow_html=True)
     st.caption("Nuevo (fork director)")
     st.markdown("**🎬 Escenas**")
-    st.info(
-        "Próximamente: foto de una escena y asignación de varias personas a ese plano. "
-        "Por ahora los personajes se arman en 🎬 Personajes y se eligen como protagonistas "
-        "en 🎬 Generar video."
+    st.caption(
+        "Subí una foto por escena (o un fondo global para todas). "
+        "Esa foto es el primer fotograma del encadenado MiniMax de esa escena "
+        "(img2video, recortada al formato elegido). Los clips siguientes siguen "
+        "desde el último fotograma, como siempre."
     )
+    settings = comfyui_director.comfyui_settings()
+    has_pulid = False
+    try:
+        protagonists = director_characters.protagonists_from_settings(settings)
+        has_pulid = any(getattr(char, "face_ref", None) for char in protagonists)
+    except Exception:
+        has_pulid = False
+    if has_pulid:
+        st.info(
+            "Hay un protagonista con PuLID. Si una escena tiene foto, "
+            "**la foto pisa el still de PuLID** en esa escena."
+        )
+
+    script = str(st.session_state.get("video_script") or "")
+    slots = director_scene_photos.scene_photo_slots(script)
+    folder = _scene_photos_folder()
+    manifest = director_scene_photos.load_manifest(folder)
+
+    st.markdown("**Fondo global (opcional)**")
+    st.caption("Se usa en las escenas que no tienen foto propia.")
+    bg_key = f"director_scene_bg_{_uploader_nonce('bg')}"
+    background = st.file_uploader(
+        "Foto de fondo para todas las escenas",
+        type=["png", "jpg", "jpeg", "webp"],
+        key=bg_key,
+        label_visibility="collapsed",
+    )
+    if background is not None:
+        _save_scene_upload(background, background=True)
+        manifest = director_scene_photos.load_manifest(folder)
+    bg_name = manifest.get("background")
+    if bg_name and (folder / str(bg_name)).is_file():
+        st.image(str(folder / str(bg_name)), width=240, caption="Fondo global")
+        if st.button("Quitar fondo global", key="director_scene_clear_bg"):
+            director_scene_photos.clear_photo(folder=folder, background=True)
+            _bump_uploader("bg")
+            st.rerun()
+
+    if not slots:
+        st.info(
+            "Pegá el guion en 🎬 Generar video, con una línea en blanco entre escenas. "
+            "Acá va a aparecer un cargador por cada bloque, con el número y la primera línea."
+        )
+        return
+
+    st.markdown("**Fotos por escena**")
+    for slot in slots:
+        index = int(slot["index"])
+        first_line = slot["first_line"] or "(sin texto)"
+        st.markdown(f"**Escena {index}** — {first_line}")
+        kind = f"scene_{index}"
+        upload = st.file_uploader(
+            f"Foto de la escena {index}",
+            type=["png", "jpg", "jpeg", "webp"],
+            key=f"director_scene_photo_{index}_{_uploader_nonce(kind)}",
+            label_visibility="collapsed",
+        )
+        if upload is not None:
+            _save_scene_upload(upload, scene_index=index)
+            manifest = director_scene_photos.load_manifest(folder)
+        name = (manifest.get("scenes") or {}).get(str(index))
+        if name and (folder / str(name)).is_file():
+            caption = f"Escena {index}"
+            if has_pulid:
+                caption += " (pisa PuLID)"
+            st.image(str(folder / str(name)), width=240, caption=caption)
+            if st.button("Quitar foto", key=f"director_scene_clear_{index}"):
+                director_scene_photos.clear_photo(folder=folder, scene_index=index)
+                _bump_uploader(kind)
+                st.rerun()
+
+    summary = director_scene_photos.summary_text(folder)
+    if summary:
+        st.caption(f"🎬 Fotos listas: {summary}")
+
+
+def render_placeholder_scenes() -> None:
+    render_scenes()
 
 
 def render_placeholder_improve() -> None:

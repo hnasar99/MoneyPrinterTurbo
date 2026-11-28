@@ -78,6 +78,7 @@ def comfyui_settings() -> dict[str, Any]:
     section.setdefault("lip_sync", True)
     section.setdefault("cast_mode", "generic")
     section.setdefault("scene_durations", "")
+    section.setdefault("scene_photos_dir", "")
     return section
 
 
@@ -1284,6 +1285,12 @@ def download_videos_on_demand(
 
     save_dir = material_directory or utils.task_dir(task_id)
     Path(save_dir).mkdir(parents=True, exist_ok=True)
+    from app.services import director_scene_photos
+
+    photo_root = director_scene_photos.materialize_for_task(
+        task_id,
+        session_dir=settings.get("scene_photos_dir") or None,
+    )
     chain = bool(settings.get("chain_scenes", True))
     from app.services import director_characters
 
@@ -1348,26 +1355,53 @@ def download_videos_on_demand(
             if scene_char and scene_char.face_ref and Path(scene_char.face_ref).is_file():
                 scene_face = scene_char.face_ref
                 bible = director_characters.apply_character_to_bible(bible, scene_char)
-            first_frame = previous_frame if (chain or index == 1) else None
-            if (
-                scene_char
-                and previous_character
-                and scene_char.slug != previous_character
-            ):
-                first_frame = None
-            chain_broken = index > 1 and not first_frame
-            if scene_face and (index == 1 or chain_broken):
-                from app.services.director_face import generate_pulid_first_frame
-
-                pulid_path = Path(save_dir) / f"comfyui_{task_id}_{index:02d}_pulid.png"
-                first_frame = str(
-                    generate_pulid_first_frame(
-                        face_path=scene_face,
-                        output_path=pulid_path,
-                        bible=bible,
-                        scene=scene["term"],
+            scene_photo, photo_kind = director_scene_photos.resolve_scene_photo(
+                photo_root, index
+            )
+            used_scene_photo = False
+            if scene_photo:
+                try:
+                    width, height = _snap_aspect(bible, video_aspect)
+                    prepared = Path(save_dir) / f"comfyui_{task_id}_{index:02d}_scene.png"
+                    first_frame = str(
+                        director_scene_photos.prepare_first_frame(
+                            scene_photo, prepared, width, height
+                        )
                     )
-                )
+                    used_scene_photo = True
+                    if scene_face:
+                        logger.info(
+                            "scene %s photo overrides PuLID first frame (%s)",
+                            index,
+                            photo_kind,
+                        )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "scene %s photo could not be used, falling back: %s",
+                        index,
+                        exc,
+                    )
+            if not used_scene_photo:
+                first_frame = previous_frame if (chain or index == 1) else None
+                if (
+                    scene_char
+                    and previous_character
+                    and scene_char.slug != previous_character
+                ):
+                    first_frame = None
+                chain_broken = index > 1 and not first_frame
+                if scene_face and (index == 1 or chain_broken):
+                    from app.services.director_face import generate_pulid_first_frame
+
+                    pulid_path = Path(save_dir) / f"comfyui_{task_id}_{index:02d}_pulid.png"
+                    first_frame = str(
+                        generate_pulid_first_frame(
+                            face_path=scene_face,
+                            output_path=pulid_path,
+                            bible=bible,
+                            scene=scene["term"],
+                        )
+                    )
 
             sizes = director_scenes.clip_sizes_for_duration(
                 float(scene["seconds"]), preferred_clip
@@ -1387,6 +1421,7 @@ def download_videos_on_demand(
                     message=(
                         f"MiniMax escena {index}/{total_scenes}, "
                         f"clip {part}/{len(sizes)}"
+                        + (", usando foto de escena" if used_scene_photo else "")
                     ),
                 )
                 bible["clip_seconds"] = size

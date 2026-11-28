@@ -126,6 +126,12 @@ Si ComfyUI no está en :8188 al pulsar **Generar video**, el fork lo arranca sol
 
 **🎬 Duración por escena:** cada escena calcula su duración *antes* de generar, a partir de su propio texto de narración (no un valor único). Los bloques separados por una línea en blanco son escenas (un bloque = una escena = una keyword, en orden), aunque un bloque tenga varias réplicas `Nombre:`. Líneas tipo `[Escena N: título]` o `ESCENA N — …` son títulos: no se cuentan como habla y se sacan antes del TTS. Las escenas solo visuales llevan un margen corto. Se puede ajustar a mano. Arriba se ve la duración total estimada y el tiempo de render (~139 s por clip MiniMax de ~3 s en esta máquina; ~269 s por ~5.4 s con lip-sync). Cada job MiniMax dura 3–5 s; si la escena es más larga, se encadenan clips (máx. 12 por escena / 60 s). El «Clip Duration» original de MPT es el máximo por clip de stock, no el total del video.
 
+## Fotos de escena
+
+En la pestaña **🎬 Escenas** se puede subir una foto por cada bloque del guion (separados por una línea en blanco) y, si se quiere, un fondo global para las que no tienen foto propia. Esas fotos viven en `storage/sessions/current/scene_photos` y se copian al directorio de la tarea al generar: no van a git.
+
+Si una escena tiene foto, ese recorte (ajustado al formato 9:16 / 16:9) es el **primer fotograma** del encadenado MiniMax de esa escena (img2video). Los clips siguientes de la misma escena siguen saliendo del último fotograma, como siempre. Si hay un protagonista con PuLID y también una foto de escena, **gana la foto**. El resumen arriba de Generar video lista qué escenas tienen foto, y el panel de progreso dice «usando foto de escena».
+
 ## Errores al generar
 
 Si falta un dato o algo no encaja (Ollama caído, ComfyUI en :8188 apagado, Chatterbox sin muestra, lip-sync sin protagonista, Pexels sin API key, guion vacío, etc.), **Generar video** no arranca: aparece un resumen arriba y el campo queda con borde rojo y una explicación en castellano. Si el fallo ocurre a mitad de la generación, se marca el mismo campo en vez de mostrar un traceback.
