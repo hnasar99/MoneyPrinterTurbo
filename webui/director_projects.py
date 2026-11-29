@@ -262,6 +262,19 @@ def _render_card(
                 _render_version_row(project, version)
 
 
+def _version_video_path(version: dict[str, Any]):
+    task_id = str(version.get("task_id") or "")
+    folder = director_projects.existing_task_dir(task_id)
+    if folder is None:
+        return None
+    name = str(version.get("final_mp4") or "").strip()
+    if name:
+        candidate = folder / name
+        if candidate.is_file():
+            return candidate
+    return director_projects.find_final_video(folder)
+
+
 def _render_version_row(project: dict[str, Any], version: dict[str, Any]) -> None:
     ident = version.get("id") or "?"
     status = version.get("status") or ""
@@ -274,6 +287,25 @@ def _render_version_row(project: dict[str, Any], version: dict[str, Any]) -> Non
         bits.append(lipsync)
     st.caption(" · ".join(str(bit) for bit in bits if bit))
     task_id = str(version.get("task_id") or "")
+    video_path = _version_video_path(version) if status == director_projects.STATUS_DONE else None
+    preview_id = f"{project['slug']}:{ident}"
+    if video_path is not None:
+        if st.button(
+            "🎬 Ver / descargar",
+            key=f"director_project_watch_{project['slug']}_{ident}",
+        ):
+            current = st.session_state.get("director_preview_version")
+            st.session_state["director_preview_version"] = (
+                "" if current == preview_id else preview_id
+            )
+        if st.session_state.get("director_preview_version") == preview_id:
+            from webui import director_media
+
+            director_media.render_task_video(
+                video_path,
+                key=f"project_{project['slug']}_{ident}",
+                download_name=f"{project.get('name') or project['slug']}-{ident}.mp4",
+            )
     if task_id and status in {director_projects.STATUS_PARTIAL, director_projects.STATUS_FAILED} and (
         version.get("can_resume") or director_projects.infer_status(task_id).get("can_resume")
     ):

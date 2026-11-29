@@ -1190,6 +1190,8 @@ def _is_headless_server():
 
 
 def _open_task_path(task_path):
+    from webui import director_media
+
     tasks_root = os.path.abspath(utils.task_dir())
     normalized_path = os.path.abspath(task_path)
     if not normalized_path.startswith(tasks_root + os.sep):
@@ -1197,41 +1199,22 @@ def _open_task_path(task_path):
         return
     if not os.path.isdir(normalized_path):
         return
-    if _is_headless_server():
-        # storage 目录通常以卷挂载映射回宿主机，提示相对路径即可定位文件。
-        rel_path = os.path.relpath(normalized_path, os.path.dirname(tasks_root))
-        st.toast(f"{tr('Open Task Folder')}: ./storage/{rel_path}", icon="📂")
-        return
-    webbrowser.open(f"file://{normalized_path}")
+    # file:// / xdg-open open a folder on this machine's desktop, not in a
+    # remote browser (phone, videos.fluuix.com). Always show the server path.
+    director_media.toast_task_folder(normalized_path, label=tr("Open Task Folder"))
 
 
 def _open_task_video(video_file):
-    tasks_root = os.path.abspath(utils.task_dir())
-    normalized_file = os.path.abspath(video_file)
+    from webui import director_media
 
-    # 视频路径来自任务目录扫描或运行期状态。这里仍然限制只能打开任务目录
-    # 内的文件，避免 UI 操作被异常路径扩展成任意本地文件打开能力。
-    if not normalized_file.startswith(tasks_root + os.sep):
-        logger.warning(f"invalid task video path: {normalized_file}")
+    # Always preview in the connected browser. xdg-open / file:// would play
+    # on this machine's screen (MasterCluster has DISPLAY even when Hernán
+    # is watching from his phone through the tunnel).
+    video = director_media.resolve_task_video(video_file)
+    if video is None:
+        logger.warning(f"invalid or missing task video path: {video_file}")
         return
-    if not os.path.isfile(normalized_file):
-        logger.warning(f"task video does not exist: {normalized_file}")
-        return
-
-    if _is_headless_server():
-        # 无桌面环境时在任务面板内嵌播放器预览，代替调用系统播放器。
-        st.session_state["task_preview_video_file"] = normalized_file
-        return
-
-    try:
-        if sys.platform == "darwin":
-            subprocess.Popen(["open", normalized_file])
-        elif sys.platform.startswith("win"):
-            os.startfile(normalized_file)  # type: ignore[attr-defined]
-        else:
-            subprocess.Popen(["xdg-open", normalized_file])
-    except Exception as e:
-        logger.error(f"failed to open task video: {normalized_file}, {e}")
+    st.session_state["task_preview_video_file"] = str(video)
 
 
 def _delete_task(task_id, task_path, task_state=None):
@@ -1464,32 +1447,26 @@ def _render_task_manager_panel(tasks=None):
 
 
 def _render_task_video_preview():
-    # 无桌面部署下“播放”按钮的浏览器内回退：在任务面板底部渲染播放器。
+    # Play always opens an in-browser player (plus download), so a remote
+    # phone or laptop can watch the file instead of this machine's desktop.
     preview_file = st.session_state.get("task_preview_video_file")
     if not preview_file:
         return
 
-    tasks_root = os.path.abspath(utils.task_dir())
-    if not (
-        preview_file.startswith(tasks_root + os.sep) and os.path.isfile(preview_file)
-    ):
+    from webui import director_media
+
+    if director_media.resolve_task_video(preview_file) is None:
         st.session_state.pop("task_preview_video_file", None)
         return
 
     st.divider()
-    preview_cols = st.columns([5, 1], vertical_alignment="center")
-    task_name = os.path.basename(os.path.dirname(preview_file))
-    preview_cols[0].caption(f"{os.path.basename(preview_file)} · {task_name}")
-    closed = preview_cols[1].button(
-        "✕",
-        key="close_task_video_preview",
-        use_container_width=True,
-        help=tr("Close"),
+    director_media.render_task_video(
+        preview_file,
+        key="task_manager_preview",
+        download_name=os.path.basename(preview_file),
+        close_key="close_task_video_preview",
+        close_session_key="task_preview_video_file",
     )
-    if closed:
-        st.session_state.pop("task_preview_video_file", None)
-        return
-    st.video(preview_file)
 
 
 @st.fragment(run_every="2s")
@@ -1989,7 +1966,9 @@ def open_task_folder(task_id):
             return
 
         if os.path.isdir(path):
-            webbrowser.open(f"file://{path}")
+            from webui import director_media
+
+            director_media.toast_task_folder(path, label=tr("Open Task Folder"))
     except Exception as e:
         logger.exception(f"failed to open task folder: task_id={task_id}, error={e}")
 
@@ -2277,17 +2256,25 @@ def _render_generation_task_snapshot(task_id, task):
                         video_index + 1,
                         len(video_files),
                     )
-                    with open(url, "rb") as video_file:
-                        st.download_button(
-                            download_label,
-                            data=video_file,
-                            file_name=download_name,
-                            mime=mimetypes.guess_type(url)[0] or "video/mp4",
-                            key=f"download_generated_video_{task_id}_{video_index}",
-                            icon=":material/download:",
-                            on_click="ignore",
-                            use_container_width=True,
-                        )
+                    # Do not read the mp4 into the widget tree until the user
+                    # asks for it (a 32 MB file would be sent on every rerun).
+                    show_download = st.checkbox(
+                        f"🎬 {download_label}",
+                        key=f"director_show_download_{task_id}_{video_index}",
+                        help="Prepara la descarga en este navegador (no abre un archivo en el servidor).",
+                    )
+                    if show_download:
+                        with open(url, "rb") as video_file:
+                            st.download_button(
+                                download_label,
+                                data=video_file,
+                                file_name=download_name,
+                                mime=mimetypes.guess_type(url)[0] or "video/mp4",
+                                key=f"download_generated_video_{task_id}_{video_index}",
+                                icon=":material/download:",
+                                on_click="ignore",
+                                use_container_width=True,
+                            )
     except Exception as exc:
         logger.exception(
             f"failed to render generated video preview: task_id={task_id}, "

@@ -80,3 +80,62 @@ def test_headless_open_folder_shows_host_mapped_path(headless_task_app):
     assert any(
         f"./storage/{expected_folder}" in toast.value for toast in app.get("toast")
     )
+
+
+
+@pytest.fixture
+def displayed_task_app(tmp_path, monkeypatch):
+    """Same task-manager setup, but with DISPLAY set like MasterCluster."""
+    tasks_dir = tmp_path / "storage" / "tasks"
+    task_dir = tasks_dir / "headless-test"
+    task_dir.mkdir(parents=True)
+    video_file = task_dir / "final-1.mp4"
+    video_file.write_bytes(b"test video payload")
+
+    monkeypatch.setattr(utils, "task_dir", lambda: str(tasks_dir))
+    monkeypatch.setattr(sm.state, "get_all_tasks", lambda *_args, **_kwargs: ([], 0))
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("DISPLAY", ":1")
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+
+    with patch.object(config, "try_save_config", return_value=True):
+        app = AppTest.from_file(str(WEBUI_MAIN), default_timeout=60)
+        app.run()
+        yield app, video_file
+
+
+def test_play_uses_browser_even_when_display_is_set(displayed_task_app):
+    app, video_file = displayed_task_app
+
+    with patch("subprocess.Popen") as popen, patch("webbrowser.open") as browser:
+        _button_by_key_prefix(app, "play_task_all_headless-test").click()
+        app.run()
+
+    def _opened_locally(call):
+        args = call.args[0] if call.args else None
+        if isinstance(args, (list, tuple)) and args:
+            return os.path.basename(str(args[0])) in {"xdg-open", "open"}
+        return False
+
+    assert not app.exception
+    assert app.session_state["task_preview_video_file"] == str(video_file.resolve())
+    assert len(app.get("video")) == 1
+    assert not any(_opened_locally(call) for call in popen.call_args_list)
+    assert browser.call_count == 0
+    downloads = app.get("download_button")
+    assert any("Descargar" in str(getattr(item, "label", "") or "") for item in downloads)
+
+
+def test_open_folder_toasts_path_even_when_display_is_set(displayed_task_app):
+    app, _ = displayed_task_app
+
+    with patch("webbrowser.open") as browser:
+        _button_by_key_prefix(app, "open_task_all_headless-test").click()
+        app.run()
+
+    assert not app.exception
+    assert browser.call_count == 0
+    expected_folder = os.path.join("tasks", "headless-test")
+    assert any(
+        f"./storage/{expected_folder}" in toast.value for toast in app.get("toast")
+    )

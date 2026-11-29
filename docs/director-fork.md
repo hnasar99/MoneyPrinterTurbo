@@ -126,6 +126,10 @@ Si ComfyUI no está en :8188 al pulsar **Generar video**, el fork lo arranca sol
 
 **🎬 Duración por escena:** cada escena calcula su duración *antes* de generar, a partir de su propio texto de narración (no un valor único). Los bloques separados por una línea en blanco son escenas (un bloque = una escena = una keyword, en orden), aunque un bloque tenga varias réplicas `Nombre:`. Líneas tipo `[Escena N: título]` o `ESCENA N — …` son títulos: no se cuentan como habla y se sacan antes del TTS. Las escenas solo visuales llevan un margen corto. Se puede ajustar a mano. Arriba se ve la duración total estimada y el tiempo de render (~139 s por clip MiniMax de ~3 s en esta máquina; ~269 s por ~5.4 s con lip-sync). Cada job MiniMax dura 3–5 s; si la escena es más larga, se encadenan clips (máx. 12 por escena / 60 s). El «Clip Duration» original de MPT es el máximo por clip de stock, no el total del video.
 
+## Ver y descargar videos (acceso remoto)
+
+El WebUI puede estar detrás de un túnel (por ejemplo `https://videos.fluuix.com`). En ese caso no sirve abrir un `file://` ni llamar a `xdg-open`: eso se abre en la pantalla del servidor, no en el teléfono o la notebook remota. **Reproducir** y **🎬 Ver / descargar** muestran un reproductor en el navegador y un botón de descarga del mp4. «Abrir carpeta» solo indica la ruta en el servidor (`./storage/tasks/...`). El reproductor de 🎬 Generar video ya usaba `st.video`; la descarga se arma recién cuando se pide, para no cargar el archivo entero en cada recarga.
+
 ## Proyectos
 
 La pestaña **🎬 Proyectos** (primera del listado) guarda cada trabajo en `storage/projects/<slug>/`: un `project.toml` con el guion, las keywords, la biblia, los protagonistas o el modo sin protagonista, las fotos de escena, las duraciones y la voz/TTS/subtítulos/BGM/formato, más una miniatura. No hay base de datos. Los videos quedan como versiones `v1…vN` que apuntan a `storage/tasks/<task_id>` (terminado / fallido / a medias). En las que se puede, aparece **🎬 Retomar**.
