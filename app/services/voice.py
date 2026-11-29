@@ -2871,7 +2871,19 @@ def chatterbox_tts(
     if not model_id:
         model_id = config.chatterbox.get("model_id", "chatterbox") or "chatterbox"
 
-    extra = {"language": "es"}
+    language = "es"
+    try:
+        from app.services import script_language
+
+        selected = ""
+        try:
+            selected = str((config.ui or {}).get("video_language") or "")
+        except Exception:
+            selected = ""
+        language = script_language.effective_language(text, selected) or "es"
+    except Exception:
+        language = "es"
+    extra = {"language": language, "language_id": language}
     try:
         from app.services import comfyui_director
 

@@ -6082,23 +6082,56 @@ def _render_script_settings(panel, params):
 
             video_languages = [
                 (tr("Auto Detect"), ""),
+                ("Español", "es-AR"),
+                ("English", "en-US"),
             ]
+            seen = {"", "es-AR", "en-US"}
             for code in support_locales:
-                video_languages.append((code, code))
+                if code not in seen:
+                    video_languages.append((code, code))
+                    seen.add(code)
 
-            selected_language_code = stable_selectbox(
-                tr("Script Language"),
-                options=[value for _, value in video_languages],
-                default_value=_saved_ui_choice(
+            saved_language = str(
+                _saved_ui_choice(
                     "video_language",
                     [value for _, value in video_languages],
                     "",
-                ),
-                key="script_language_select",
-                format_func=lambda value: dict(
-                    (v, label) for label, v in video_languages
-                )[value],
+                )
+                or ""
             )
+            if saved_language.lower() in {"es", "es-es", "es-mx", "es-419"}:
+                saved_language = "es-AR"
+
+            with st.container():
+                st.markdown('<div class="director-fork-marker"></div>', unsafe_allow_html=True)
+                st.caption("Nuevo (fork director)")
+                selected_language_code = stable_selectbox(
+                    f"🎬 {tr('Script Language')}",
+                    options=[value for _, value in video_languages],
+                    default_value=saved_language,
+                    key="script_language_select",
+                    format_func=lambda value: dict(
+                        (v, label) for label, v in video_languages
+                    )[value],
+                    help=(
+                        "Auto detecta el idioma del texto y elige una voz que coincida. "
+                        "Forzá Español o English si la detección no alcanza."
+                    ),
+                )
+                from app.services import script_language as script_lang
+
+                detected = script_lang.effective_language(
+                    str(params.video_script or st.session_state.get("video_script") or ""),
+                    selected_language_code,
+                )
+                if not selected_language_code and detected == "es":
+                    st.caption("Detecté español. Si la voz está en inglés, la cambio a una voz en castellano.")
+                elif not selected_language_code and detected == "en":
+                    st.caption("Detecté English.")
+                elif selected_language_code == "es-AR":
+                    st.caption("Idioma forzado: español.")
+                elif selected_language_code == "en-US":
+                    st.caption("Idioma forzado: English.")
             params.video_language = selected_language_code
             _set_runtime_config("ui", "video_language", params.video_language)
 
@@ -9955,7 +9988,7 @@ def _render_application():
 
 
 def _sync_voice_language_from_session():
-    from app.services import comfyui_director, director_characters
+    from app.services import comfyui_director, director_characters, script_language
 
     script = str(st.session_state.get("video_script") or "")
     server = str(
@@ -9968,9 +10001,28 @@ def _sync_voice_language_from_session():
         or config.ui.get("voice_name")
         or ""
     )
+    selected = str(
+        st.session_state.get("script_language_select")
+        or config.ui.get("video_language")
+        or ""
+    )
     protagonists = director_characters.protagonists_from_settings(
         comfyui_director.comfyui_settings()
     )
+    effective = script_language.effective_language(script, selected)
+    # Auto or Español: if the voice is in another language, pick a matching one
+    # now (don't wait for a red preflight). English as an explicit override is
+    # left alone even if the script looks Spanish.
+    if effective == "es" and script_language.voice_language(voice_name) not in {None, "es"}:
+        if script_language.normalize_language_choice(selected) != "en":
+            generate_preflight.apply_voice_language_fix(
+                script_language.suggested_voice_fix(script or "el la de que en un", voice_name, protagonists)
+                or {"kind": "azure", "voice": script_language.SPANISH_AZURE_VOICE}
+            )
+            server = str(st.session_state.get("tts_server_select") or server)
+            voice_name = str(
+                st.session_state.get(f"speech_synthesis_select_{server}") or voice_name
+            )
     generate_preflight.sync_voice_language_error(script, voice_name, protagonists)
 
 

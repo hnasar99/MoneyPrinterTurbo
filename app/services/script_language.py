@@ -138,3 +138,23 @@ def mismatch_message(script_lang: str, voice_lang: str, voice_name: str) -> str:
         f"El guion está en {script_label}, pero la voz elegida ({shown}) es en {voice_label}. "
         "Cambiá la voz para que coincida con el idioma del texto."
     )
+
+
+def normalize_language_choice(selected: str) -> str:
+    """Map a UI language value to ``""`` (auto), ``es`` or ``en``."""
+    value = str(selected or "").strip().lower().replace("_", "-")
+    if not value:
+        return ""
+    if value.startswith("es"):
+        return "es"
+    if value.startswith("en"):
+        return "en"
+    return value.split("-")[0]
+
+
+def effective_language(script: str, selected: str = "") -> str | None:
+    """Forced UI language, or auto-detection from the script."""
+    forced = normalize_language_choice(selected)
+    if forced in {"es", "en"}:
+        return forced
+    return detect_script_language(script)

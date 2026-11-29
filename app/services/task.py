@@ -607,8 +607,17 @@ def generate_audio(
 
         logger.info("no custom audio file provided, using TTS to generate audio.")
         audio_file = path.join(utils.task_dir(task_id), "audio.mp3")
+        tts_text = video_script
+        try:
+            from app.services import director_script
+
+            spoken = director_script.spoken_narration(video_script)
+            if spoken:
+                tts_text = spoken
+        except Exception:
+            tts_text = video_script
         tts_kwargs = {
-            "text": video_script,
+            "text": tts_text,
             "voice_name": voice.parse_voice_name(params.voice_name),
             "voice_rate": params.voice_rate,
             "voice_file": audio_file,
@@ -627,11 +636,19 @@ def generate_audio(
                 director_characters.apply_character_to_bible(
                     {"voice_ref": protagonists[0].voice_ref}, protagonists[0]
                 )
-            if len(protagonists) >= 2 and director_characters.parse_dialogue_line(
-                next((line for line in str(video_script or "").splitlines() if line.strip()), "")
-            ):
+            dialogue_script = video_script
+            try:
+                from app.services import director_script
+
+                tagged = director_script.spoken_dialogue_script(video_script)
+                if tagged:
+                    dialogue_script = tagged
+            except Exception:
+                dialogue_script = video_script
+            first_line = next((line for line in str(dialogue_script or "").splitlines() if line.strip()), "")
+            if len(protagonists) >= 2 and director_characters.parse_dialogue_line(first_line):
                 sub_maker = director_characters.tts_dialogue(
-                    script=video_script,
+                    script=dialogue_script,
                     characters=protagonists,
                     voice_name=tts_kwargs["voice_name"],
                     voice_rate=params.voice_rate,
@@ -1869,7 +1886,16 @@ def _run_pipeline(
     # 2. Generate terms
     video_terms = ""
     if stop_at in {"terms", "materials", "video"} and params.video_source != "local":
-        video_terms = generate_terms(task_id, params, video_script)
+        terms_script = video_script
+        try:
+            from app.services import director_script
+
+            cleaned = director_script.terms_source(video_script)
+            if cleaned:
+                terms_script = cleaned
+        except Exception:
+            terms_script = video_script
+        video_terms = generate_terms(task_id, params, terms_script)
         if not video_terms:
             return _mark_task_failed(
                 task_id,
@@ -1890,9 +1916,15 @@ def _run_pipeline(
     generation_progress.stage("audio")
     # 3. Generate audio
     if params.video_source == "comfyui":
-        from app.services import director_scenes
+        from app.services import director_scenes, director_script
 
+        # Keep character labels for dialogue TTS; strip titles only.
+        # generate_audio / generate_subtitle use spoken_narration so
+        # "VOZ EN OFF:" and "Visual:" are never read aloud or subtitled.
         video_script = director_scenes.strip_scene_titles(video_script)
+        spoken_for_subs = director_script.spoken_narration(video_script) or video_script
+    else:
+        spoken_for_subs = video_script
     generate_audio_kwargs = {
         "voice_preview": voice_preview,
         "allow_server_file_input": allow_server_file_input,
@@ -1949,7 +1981,7 @@ def _run_pipeline(
     generation_progress.stage("subtitle")
     # 4. Generate subtitle
     subtitle_path = generate_subtitle(
-        task_id, params, video_script, sub_maker, audio_file
+        task_id, params, spoken_for_subs, sub_maker, audio_file
     )
 
     if stop_at == "subtitle":

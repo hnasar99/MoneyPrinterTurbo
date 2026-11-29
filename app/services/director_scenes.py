@@ -78,6 +78,14 @@ def strip_scene_titles(script: str) -> str:
 
 def spoken_text_from_block(block: str) -> str:
     """Spoken narration in one scene block: titles out, `Nombre:` keeps only the line."""
+    try:
+        from app.services import director_script
+
+        parsed = director_script.parse_cinematic_script(block)
+        if parsed:
+            return director_script.spoken_narration(block)
+    except Exception:
+        pass
     parts: list[str] = []
     try:
         from app.services import director_characters
@@ -104,6 +112,49 @@ def spoken_text_from_block(block: str) -> str:
 
 def scene_dialogue_blocks(script: str) -> list[dict[str, Any]]:
     """Bloques de escena con parlantes (para decidir lip-sync por diálogo del protagonista)."""
+    try:
+        from app.services import director_script
+
+        parsed = director_script.parse_cinematic_script(script)
+        if parsed and any(
+            scene.get("speech") or scene.get("visual") or scene.get("title")
+            for scene in parsed
+        ):
+            blocks = []
+            for scene in parsed:
+                speakers = [
+                    item["speaker"]
+                    for item in scene.get("speech") or []
+                    if item.get("speaker")
+                ]
+                raw_lines = []
+                title = (scene.get("title") or "").strip()
+                if title:
+                    raw_lines.append(f"[Escena {scene.get('index')}: {title}]")
+                for item in scene.get("speech") or []:
+                    speaker = (item.get("speaker") or "").strip()
+                    spoken = (item.get("text") or "").strip()
+                    if speaker and spoken:
+                        raw_lines.append(f"{speaker}: {spoken}")
+                    elif spoken:
+                        raw_lines.append(spoken)
+                if not raw_lines:
+                    for item in scene.get("visual") or []:
+                        if str(item).strip():
+                            raw_lines.append(str(item).strip())
+                blocks.append(
+                    {
+                        "raw": "\n".join(raw_lines).strip(),
+                        "text": " ".join(
+                            item["text"] for item in scene.get("speech") or [] if item.get("text")
+                        ).strip(),
+                        "speakers": speakers,
+                    }
+                )
+            if blocks:
+                return blocks
+    except Exception:
+        pass
     blocks: list[dict[str, Any]] = []
     try:
         from app.services import director_characters

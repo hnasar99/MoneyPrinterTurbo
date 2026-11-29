@@ -1325,11 +1325,34 @@ def download_videos_on_demand(
 
     try:
         prompts: list[str] = []
+        script_for_prompts = ""
+        try:
+            from app.services import director_script
+
+            script_json = Path(utils.task_dir(task_id)) / "script.json"
+            if script_json.is_file():
+                payload = json.loads(script_json.read_text(encoding="utf-8"))
+                if isinstance(payload, dict):
+                    script_for_prompts = str(
+                        payload.get("script") or payload.get("video_script") or ""
+                    )
+        except Exception:
+            script_for_prompts = ""
         for index, scene in enumerate(plan):
+            seed = scene["term"]
+            if script_for_prompts:
+                try:
+                    from app.services import director_script
+
+                    seed = director_script.prompt_seed(
+                        script_for_prompts, index, fallback=scene["term"]
+                    ) or seed
+                except Exception:
+                    seed = scene["term"]
             prompts.append(
                 scene_prompt_via_llm(
                     bible,
-                    scene["term"],
+                    seed,
                     keep_ollama_loaded=index < len(plan) - 1,
                 )
             )

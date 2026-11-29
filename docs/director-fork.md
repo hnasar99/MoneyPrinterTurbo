@@ -136,6 +136,12 @@ La pestaña **🎬 Proyectos** (primera del listado) guarda cada trabajo en `sto
 
 **Abrir** carga todo en 🎬 Generar video y 🎬 Escenas. También se puede **Duplicar** o **Borrar** (con confirmación). En Generar, arriba se ve el nombre del proyecto y **Guardar**. Al pulsar Generar se guarda solo y se registra una versión nueva; el panel de progreso la nombra.
 
+## Idioma del guion y formato cinematográfico
+
+**🎬 Idioma del guion** (Auto / Español / English) está arriba en Generar video. En Auto se detecta el idioma del texto y, si la voz es de otro idioma (por ejemplo `en-AU-Natasha` con un guion en castellano), se cambia a `es-AR-TomasNeural` o a Chatterbox si hay protagonista con muestra. Español y English fuerzan el idioma. Chatterbox recibe `language` / `language_id` según el texto.
+
+El parser cinematográfico separa lo que se **dice** de lo que se **ve**: `VOZ EN OFF:` es narración (sin leer la etiqueta, sin lip-sync), `Visual:` va al prompt de MiniMax, `Texto en pantalla:` no se narra, y se ignoran títulos `ESCENA N`, tiempos `(0-10 segundos)`, `---` y markdown. Los rótulos `Nombre:` no se leen ni van a los subtítulos.
+
 ## Fotos de escena
 
 En la pestaña **🎬 Escenas** se puede subir una foto por cada bloque del guion (separados por una línea en blanco) y, si se quiere, un fondo global para las que no tienen foto propia. Esas fotos viven en `storage/sessions/current/scene_photos` y se copian al directorio de la tarea al generar: no van a git.

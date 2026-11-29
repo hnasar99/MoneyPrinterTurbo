@@ -51,7 +51,7 @@ def test_catalan_language_switch_preserves_script_and_script_language(catalan_ap
     """真实执行 Streamlit 重跑：一次切换即生效，正文和生成语言不随 UI 丢失。"""
     app = catalan_app
     assert "Català" in _selectbox(app, "top_language_code_selector").options
-    assert _selectbox(app, "script_language_select").label == "Idioma del guió"
+    assert _selectbox(app, "script_language_select").label == "🎬 Idioma del guió"
     assert _selectbox(app, "script_language_select").value == "ca-ES"
     contents = {
         "video_subject": "L'Àlex aprèn amb intel·ligència artificial",
@@ -60,7 +60,7 @@ def test_catalan_language_switch_preserves_script_and_script_language(catalan_ap
     }
     for key, value in contents.items():
         next(item for item in app.text_area if item.key == key).set_value(value).run()
-    for language, label in (("en", "Script Language"), ("ca", "Idioma del guió")):
+    for language, label in (("en", "🎬 Script Language"), ("ca", "🎬 Idioma del guió")):
         _selectbox(app, "top_language_code_selector").set_value(language).run()
         assert not app.exception
         assert app.session_state["ui_language"] == language
