@@ -10027,21 +10027,26 @@ def _sync_voice_language_from_session():
 
 
 def _render_protagonist_line():
-    from app.services import comfyui_director, director_characters, director_scene_photos
+    from app.services import comfyui_director, director_characters, director_scene_photos, director_plan
 
     settings = comfyui_director.comfyui_settings()
-    characters = director_characters.protagonists_from_settings(settings)
+    mapping = director_plan.parse_cast_mapping(
+        st.session_state.get("director_cast_mapping") or settings.get("cast_mapping")
+    )
+    assigned = [(name, slug) for name, slug in mapping.items() if slug]
     with st.container():
         st.markdown('<div class="director-fork-marker"></div>', unsafe_allow_html=True)
         st.caption("Nuevo (fork director)")
-        if characters:
-            names = ", ".join(char.name for char in characters)
-            label = "Protagonista" if len(characters) == 1 else "Protagonistas"
-            st.markdown(f"**🎬 {label}:** {names}")
+        if assigned:
+            bits = []
+            for name, slug in assigned:
+                char = director_characters.load_character(slug)
+                bits.append(f"{name} → {char.name if char else slug}")
+            st.markdown("**🎬 Reparto:** " + ", ".join(bits))
         else:
             mode = str(settings.get("cast_mode") or "generic")
-            kind = "video institucional" if mode == "institutional" else "protagonista genérico"
-            st.markdown(f"**🎬 Sin protagonista** ({kind})")
+            kind = "solo imágenes alusivas" if mode == "institutional" else "generar según el guion"
+            st.markdown(f"**🎬 Reparto:** {kind}")
         photos_dir = settings.get("scene_photos_dir") or director_scene_photos.photos_dir()
         summary = director_scene_photos.summary_text(photos_dir)
         if summary:

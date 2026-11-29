@@ -631,28 +631,64 @@ def generate_audio(
         try:
             from app.services import director_characters
 
-            protagonists = director_characters.protagonists_from_settings()
-            if len(protagonists) == 1:
-                director_characters.apply_character_to_bible(
-                    {"voice_ref": protagonists[0].voice_ref}, protagonists[0]
+            from app.services import director_plan, comfyui_director
+
+            settings = comfyui_director.comfyui_settings()
+            mapping = director_plan.parse_cast_mapping(settings.get("cast_mapping"))
+            plan = director_plan.load_cached_plan(Path(utils.task_dir(task_id)), video_script)
+            if plan is None:
+                plan = director_plan.understand_script(
+                    video_script,
+                    cache_dir=Path(utils.task_dir(task_id)),
+                    use_llm=False,
                 )
-            dialogue_script = video_script
+            language = plan.get("language") or ""
+            default_voice = tts_kwargs["voice_name"]
+            voices = {}
+            speakers = []
+            for scene in plan.get("scenes") or []:
+                for item in scene.get("speech") or []:
+                    name = str(item.get("speaker") or "").strip() or "NARRATOR"
+                    speakers.append(name)
+                    voices[name.lower()] = director_plan.voice_for_speaker(
+                        name,
+                        language=language,
+                        default=default_voice,
+                        mapping=mapping,
+                    )
+            unique_speakers = list(dict.fromkeys(speakers))
+            # If only one voice is needed, keep a single TTS pass (narrator or default).
+            if len(unique_speakers) == 1 and unique_speakers[0]:
+                tts_kwargs["voice_name"] = voices.get(unique_speakers[0].lower()) or default_voice
+            protagonists = director_characters.protagonists_from_settings(settings)
+            mapped_chars = []
+            for slug in {value for value in mapping.values() if value}:
+                char = director_characters.load_character(slug)
+                if char:
+                    mapped_chars.append(char)
+            if len(mapped_chars) == 1 and mapped_chars[0].voice_ref:
+                director_characters.apply_character_to_bible(
+                    {"voice_ref": mapped_chars[0].voice_ref}, mapped_chars[0]
+                )
+            dialogue_script = director_plan.dialogue_script_from_plan(plan) or video_script
             try:
                 from app.services import director_script
 
-                tagged = director_script.spoken_dialogue_script(video_script)
-                if tagged:
-                    dialogue_script = tagged
+                if not dialogue_script or ":" not in dialogue_script.splitlines()[0]:
+                    tagged = director_script.spoken_dialogue_script(video_script)
+                    if tagged:
+                        dialogue_script = tagged
             except Exception:
-                dialogue_script = video_script
+                pass
             first_line = next((line for line in str(dialogue_script or "").splitlines() if line.strip()), "")
-            if len(protagonists) >= 2 and director_characters.parse_dialogue_line(first_line):
+            if len(unique_speakers) >= 2 and director_characters.parse_dialogue_line(first_line):
                 sub_maker = director_characters.tts_dialogue(
                     script=dialogue_script,
-                    characters=protagonists,
+                    characters=mapped_chars or protagonists,
                     voice_name=tts_kwargs["voice_name"],
                     voice_rate=params.voice_rate,
                     output_path=audio_file,
+                    voice_by_speaker=voices,
                 )
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"director dialogue TTS skipped: {exc}")
@@ -1883,19 +1919,33 @@ def _run_pipeline(
         return {"script": video_script}
 
     generation_progress.stage("terms")
-    # 2. Generate terms
+    # 2. Generate terms (prefer the structured script plan over generic keywords)
     video_terms = ""
+    script_plan = None
     if stop_at in {"terms", "materials", "video"} and params.video_source != "local":
-        terms_script = video_script
         try:
-            from app.services import director_script
+            from app.services import director_plan
 
-            cleaned = director_script.terms_source(video_script)
-            if cleaned:
-                terms_script = cleaned
-        except Exception:
+            task_folder = Path(utils.task_dir(task_id))
+            script_plan = director_plan.understand_script(
+                video_script, cache_dir=task_folder, use_llm=True
+            )
+            video_terms = director_plan.terms_from_plan(script_plan)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"script plan terms skipped: {exc}")
+            script_plan = None
+            video_terms = ""
+        if not video_terms:
             terms_script = video_script
-        video_terms = generate_terms(task_id, params, terms_script)
+            try:
+                from app.services import director_script
+
+                cleaned = director_script.terms_source(video_script)
+                if cleaned:
+                    terms_script = cleaned
+            except Exception:
+                terms_script = video_script
+            video_terms = generate_terms(task_id, params, terms_script)
         if not video_terms:
             return _mark_task_failed(
                 task_id,
@@ -1923,6 +1973,14 @@ def _run_pipeline(
         # "VOZ EN OFF:" and "Visual:" are never read aloud or subtitled.
         video_script = director_scenes.strip_scene_titles(video_script)
         spoken_for_subs = director_script.spoken_narration(video_script) or video_script
+        try:
+            from app.services import director_plan
+
+            plan = director_plan.load_cached_plan(Path(utils.task_dir(task_id)), video_script)
+            if plan:
+                spoken_for_subs = director_plan.spoken_from_plan(plan) or spoken_for_subs
+        except Exception:
+            pass
     else:
         spoken_for_subs = video_script
     generate_audio_kwargs = {

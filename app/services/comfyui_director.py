@@ -79,6 +79,7 @@ def comfyui_settings() -> dict[str, Any]:
     section.setdefault("cast_mode", "generic")
     section.setdefault("scene_durations", "")
     section.setdefault("scene_photos_dir", "")
+    section.setdefault("cast_mapping", "")
     return section
 
 
@@ -1295,18 +1296,44 @@ def download_videos_on_demand(
     from app.services import director_characters
 
     protagonists = director_characters.protagonists_from_settings(settings)
-    if len(protagonists) == 1:
-        bible = director_characters.apply_character_to_bible(bible, protagonists[0])
-    elif not protagonists:
-        script_guess = ""
-        script_path = Path(utils.task_dir(task_id)) / "script.txt"
-        if script_path.is_file():
-            script_guess = script_path.read_text(encoding="utf-8")
-        bible = apply_cast_mode_to_bible(
-            bible,
-            subject=" ".join(str(term) for term in search_terms[:3]),
-            script=script_guess,
-        )
+    from app.services import director_plan
+
+    script_for_plan = ""
+    try:
+        script_json = Path(utils.task_dir(task_id)) / "script.json"
+        if script_json.is_file():
+            payload = json.loads(script_json.read_text(encoding="utf-8"))
+            if isinstance(payload, dict):
+                script_for_plan = str(payload.get("script") or payload.get("video_script") or "")
+        if not script_for_plan:
+            for name in ("script.txt", "script.md"):
+                path = Path(utils.task_dir(task_id)) / name
+                if path.is_file():
+                    script_for_plan = path.read_text(encoding="utf-8")
+                    break
+    except Exception:
+        script_for_plan = ""
+    task_folder = Path(utils.task_dir(task_id))
+    script_plan = director_plan.load_cached_plan(task_folder, script_for_plan)
+    if script_plan is None and script_for_plan:
+        try:
+            script_plan = director_plan.understand_script(
+                script_for_plan, cache_dir=task_folder, use_llm=True
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"could not build script plan: {exc}")
+            script_plan = director_plan.plan_from_regex(script_for_plan)
+    cast_mapping = director_plan.parse_cast_mapping(settings.get("cast_mapping"))
+    if script_plan:
+        director_plan.refresh_prompts(script_plan, cast_mapping)
+        try:
+            director_plan.save_plan(task_folder, script_plan)
+        except Exception:
+            pass
+    # Never paint every scene with a single unmapped protagonist.
+    # Invented generic presenters are also skipped: prompts come from the plan.
+    if not protagonists and str(settings.get("cast_mode") or "") == "institutional":
+        bible = apply_cast_mode_to_bible(bible, subject=" ".join(str(term) for term in search_terms[:3]), script=script_for_plan)
 
     previous_frame: str | None = bible.get("reference_image") or None
     if previous_frame and not Path(previous_frame).is_file():
@@ -1316,8 +1343,7 @@ def download_videos_on_demand(
     if face_ref and not Path(face_ref).is_file():
         logger.warning(f"bible face_ref is missing, clips will not use PuLID: {face_ref}")
         face_ref = ""
-    if not protagonists:
-        face_ref = ""
+    face_ref = ""
 
     plan = _resolve_scene_plan(list(search_terms), settings, task_id, required)
     if not plan:
@@ -1325,37 +1351,34 @@ def download_videos_on_demand(
 
     try:
         prompts: list[str] = []
-        script_for_prompts = ""
-        try:
-            from app.services import director_script
-
-            script_json = Path(utils.task_dir(task_id)) / "script.json"
-            if script_json.is_file():
-                payload = json.loads(script_json.read_text(encoding="utf-8"))
-                if isinstance(payload, dict):
-                    script_for_prompts = str(
-                        payload.get("script") or payload.get("video_script") or ""
-                    )
-        except Exception:
-            script_for_prompts = ""
+        plan_scenes = list((script_plan or {}).get("scenes") or [])
         for index, scene in enumerate(plan):
-            seed = scene["term"]
-            if script_for_prompts:
+            prompt = ""
+            if index < len(plan_scenes):
+                prompt = str(plan_scenes[index].get("prompt") or "").strip()
+                if not prompt:
+                    prompt = director_plan.literal_prompt(
+                        plan_scenes[index],
+                        plan_characters=(script_plan or {}).get("characters") or [],
+                        cast=cast_mapping,
+                    )
+            if not prompt:
+                seed = scene["term"]
                 try:
                     from app.services import director_script
 
-                    seed = director_script.prompt_seed(
-                        script_for_prompts, index, fallback=scene["term"]
-                    ) or seed
+                    if script_for_plan:
+                        seed = director_script.prompt_seed(
+                            script_for_plan, index, fallback=scene["term"]
+                        ) or seed
                 except Exception:
                     seed = scene["term"]
-            prompts.append(
-                scene_prompt_via_llm(
+                prompt = scene_prompt_via_llm(
                     bible,
                     seed,
                     keep_ollama_loaded=index < len(plan) - 1,
                 )
-            )
+            prompts.append(prompt)
         unload_ollama_models()
 
         previous_character = None
@@ -1369,12 +1392,9 @@ def download_videos_on_demand(
         finished_minimax = 0
 
         for index, (scene, prompt) in enumerate(zip(plan, prompts), start=1):
-            scene_char = (
-                director_characters.character_for_scene(scene["term"], index, protagonists)
-                if protagonists
-                else None
-            )
-            scene_face = face_ref
+            plan_scene = plan_scenes[index - 1] if index - 1 < len(plan_scenes) else {}
+            scene_char = director_plan.on_camera_character(plan_scene, cast_mapping)
+            scene_face = ""
             if scene_char and scene_char.face_ref and Path(scene_char.face_ref).is_file():
                 scene_face = scene_char.face_ref
                 bible = director_characters.apply_character_to_bible(bible, scene_char)
@@ -1505,9 +1525,14 @@ def download_videos_on_demand(
         material_service._persist_material_sources(task_id, material_sources)
         unload_ollama_models()
 
+    cast_characters = []
+    for slug in {str(value).strip() for value in (cast_mapping or {}).values() if str(value).strip()}:
+        char = director_characters.load_character(slug)
+        if char:
+            cast_characters.append(char)
     use_lipsync = (
         bool(settings.get("lip_sync", True))
-        and bool(protagonists)
+        and bool(cast_characters)
         and str(bible.get("cast_mode") or "") != "institutional"
     )
     if video_paths and use_lipsync:
@@ -1542,7 +1567,7 @@ def download_videos_on_demand(
                 task_dir=save_dir,
                 script=script_text,
                 scenes=plan,
-                protagonists=protagonists,
+                protagonists=cast_characters,
             )
         else:
             logger.warning(f"lip-sync skipped, no audio at {audio_path}")

@@ -136,6 +136,13 @@ La pestaña **🎬 Proyectos** (primera del listado) guarda cada trabajo en `sto
 
 **Abrir** carga todo en 🎬 Generar video y 🎬 Escenas. También se puede **Duplicar** o **Borrar** (con confirmación). En Generar, arriba se ve el nombre del proyecto y **Guardar**. Al pulsar Generar se guarda solo y se registra una versión nueva; el panel de progreso la nombra.
 
+
+## Cómo se entiende el guion y el reparto
+
+Antes de generar, el fork arma un **plan por escena** (modelo local primero, con el parser cinematográfico de respaldo): qué se ve, quién está en cámara, qué se dice y si es en off. Eso aparece en **🎬 Cómo entendí el guion**, con el prompt de cada escena editable.
+
+En **🎬 Reparto** cada personaje del guion puede ir a «Generar según el guion» o a un personaje clonado del catálogo. PuLID y la voz clonada se aplican **solo** en los clips donde ese personaje está en cámara o habla. Si no asignás a nadie, no se pinta una cara genérica ni la de un protagonista suelto. El mapeo se guarda en `project.toml`.
+
 ## Idioma del guion y formato cinematográfico
 
 **🎬 Idioma del guion** (Auto / Español / English) está arriba en Generar video. En Auto se detecta el idioma del texto y, si la voz es de otro idioma (por ejemplo `en-AU-Natasha` con un guion en castellano), se cambia a `es-AR-TomasNeural` o a Chatterbox si hay protagonista con muestra. Español y English fuerzan el idioma. Chatterbox recibe `language` / `language_id` según el texto.

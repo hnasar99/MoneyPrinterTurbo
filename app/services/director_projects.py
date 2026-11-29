@@ -132,6 +132,7 @@ def empty_project(name: str, slug: str | None = None) -> dict[str, Any]:
         "bible_inline": "",
         "cast_mode": "generic",
         "protagonists": "",
+        "cast_mapping": {},
         "lip_sync": False,
         "scene_durations": "",
         "params": {},
@@ -170,6 +171,18 @@ def params_from_object(params: Any) -> dict[str, Any]:
     return data
 
 
+
+def _clean_mapping(value: Any) -> dict[str, str]:
+    try:
+        from app.services.director_plan import parse_cast_mapping
+
+        return parse_cast_mapping(value)
+    except Exception:
+        if isinstance(value, dict):
+            return {str(k): str(v or "") for k, v in value.items() if str(k).strip()}
+        return {}
+
+
 def snapshot_from_settings(
     *,
     params: Any = None,
@@ -199,6 +212,7 @@ def snapshot_from_settings(
         "bible_inline": bible_inline,
         "cast_mode": str(settings.get("cast_mode") or "generic"),
         "protagonists": str(settings.get("protagonists") or ""),
+        "cast_mapping": _clean_mapping(settings.get("cast_mapping")),
         "lip_sync": bool(settings.get("lip_sync", False)),
         "scene_durations": str(settings.get("scene_durations") or ""),
         "params": param_data,
@@ -216,6 +230,7 @@ def _normalize(data: dict[str, Any], *, slug: str, folder: Path | None = None) -
     project["bible_inline"] = str(data.get("bible_inline") or "")
     project["cast_mode"] = str(data.get("cast_mode") or "generic")
     project["protagonists"] = str(data.get("protagonists") or "")
+    project["cast_mapping"] = _clean_mapping(data.get("cast_mapping"))
     project["lip_sync"] = bool(data.get("lip_sync", False))
     project["scene_durations"] = str(data.get("scene_durations") or "")
     params = data.get("params") or {}
@@ -260,6 +275,7 @@ def write_project(project: dict[str, Any]) -> Path:
         "bible_inline",
         "cast_mode",
         "protagonists",
+        "cast_mapping",
         "lip_sync",
         "scene_durations",
         "params",
@@ -294,6 +310,7 @@ def save_project(
             "bible_inline",
             "cast_mode",
             "protagonists",
+            "cast_mapping",
             "lip_sync",
             "scene_durations",
             "params",
@@ -703,6 +720,12 @@ def apply_director_settings(project: dict[str, Any]) -> None:
         persist("bible", bible)
     persist("cast_mode", project.get("cast_mode") or "generic")
     persist("protagonists", project.get("protagonists") or "")
+    try:
+        from app.services.director_plan import dump_cast_mapping, parse_cast_mapping
+
+        persist("cast_mapping", dump_cast_mapping(parse_cast_mapping(project.get("cast_mapping"))))
+    except Exception:
+        persist("cast_mapping", project.get("cast_mapping") or "")
     persist("lip_sync", bool(project.get("lip_sync", False)))
     persist("scene_durations", project.get("scene_durations") or "")
 

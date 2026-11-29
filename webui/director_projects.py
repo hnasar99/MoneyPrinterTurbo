@@ -106,6 +106,12 @@ def open_project(slug: str, apply_params: Callable[[dict], None]) -> None:
     ]
     st.session_state["director_protagonists"] = slugs
     st.session_state["director_cast_mode"] = project.get("cast_mode") or "generic"
+    try:
+        from app.services.director_plan import parse_cast_mapping
+
+        st.session_state["director_cast_mapping"] = parse_cast_mapping(project.get("cast_mapping"))
+    except Exception:
+        st.session_state["director_cast_mapping"] = {}
     st.session_state["director_lip_sync"] = bool(project.get("lip_sync", False))
     if project.get("bible_file"):
         st.session_state["director_bible_select"] = project["bible_file"]

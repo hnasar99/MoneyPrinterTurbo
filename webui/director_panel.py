@@ -108,6 +108,221 @@ def _render_scene_duration_editor(params, *, lip_sync: bool, pulid: bool) -> Non
     )
 
 
+
+def _current_script(params) -> str:
+    return str(
+        getattr(params, "video_script", "")
+        or st.session_state.get("video_script")
+        or ""
+    ).strip()
+
+
+def _load_or_regex_plan(script: str):
+    from app.services import director_plan
+
+    if not script:
+        return director_plan.empty_plan("")
+    cached = director_plan.load_cached_plan(director_plan.session_plan_dir(), script)
+    if cached:
+        return cached
+    return director_plan.plan_from_regex(script)
+
+
+def _render_script_plan_and_cast(params) -> tuple[bool, bool]:
+    """🎬 Cómo entendí el guion + 🎬 Reparto. Returns (lip_sync_on, pulid_on)."""
+    from app.services import director_plan, director_projects
+
+    settings = comfyui_director.comfyui_settings()
+    script = _current_script(params)
+    catalog = director_characters.list_characters()
+    labels = {char.slug: char.name for char in catalog}
+
+    st.markdown('<div class="director-fork-marker"></div>', unsafe_allow_html=True)
+    st.caption("Nuevo (fork director)")
+
+    if not script:
+        st.markdown("**🎬 Cómo entendí el guion**")
+        st.caption("Escribí o pegá el guion arriba para ver cómo lo interpreto.")
+        _persist("cast_mapping", "")
+        return False, False
+
+    force = bool(st.session_state.pop("director_plan_force", False))
+    if force:
+        with st.spinner("Interpretando el guion (Ollama local → NVIDIA → OpenRouter)..."):
+            try:
+                plan = director_plan.understand_script(
+                    script,
+                    cache_dir=director_plan.session_plan_dir(),
+                    use_llm=True,
+                    force=True,
+                )
+            except Exception as exc:  # noqa: BLE001
+                st.warning(f"No pude usar el modelo; uso el análisis rápido. {exc}")
+                plan = director_plan.plan_from_regex(script)
+    else:
+        plan = _load_or_regex_plan(script)
+
+    source = str(plan.get("source") or "regex")
+    with st.expander("🎬 Cómo entendí el guion", expanded=False):
+        origin = "el modelo" if source == "llm" else "el análisis rápido (sin modelo)"
+        st.caption(
+            f"Lo leí con {origin}. Las etiquetas (VOZ EN OFF, Visual, Texto en pantalla) "
+            "no se narran. Podés editar el prompt de cada escena antes de generar."
+        )
+        if plan.get("llm_error"):
+            st.caption(f"El modelo falló: {plan['llm_error']}")
+        if st.button("🎬 Reinterpretar con el modelo", key="director_plan_refresh"):
+            st.session_state["director_plan_force"] = True
+            st.rerun()
+        digest = plan.get("script_hash") or director_plan.script_hash(script)
+        changed = False
+        for scene in plan.get("scenes") or []:
+            index = int(scene.get("index") or 0)
+            title = scene.get("title") or f"Escena {index}"
+            speakers = [
+                item.get("speaker") or ("narración" if item.get("narration") else "")
+                for item in scene.get("speech") or []
+                if item.get("text")
+            ]
+            on_cam = ", ".join(scene.get("characters_on_camera") or []) or "nadie en cámara (narración / b-roll)"
+            st.markdown(f"**Escena {index} — {title}**")
+            st.caption(f"En cámara: {on_cam}")
+            if scene.get("visual") or scene.get("setting"):
+                st.caption((scene.get("visual") or scene.get("setting") or "")[:280])
+            prompt_key = f"director_scene_prompt_{digest}_{index}"
+            if prompt_key not in st.session_state:
+                st.session_state[prompt_key] = scene.get("prompt") or director_plan.literal_prompt(
+                    scene, plan_characters=plan.get("characters") or []
+                )
+            edited = st.text_area(
+                f"Prompt escena {index}",
+                key=prompt_key,
+                height=80,
+                label_visibility="collapsed",
+            )
+            if str(edited or "").strip() and str(edited).strip() != str(scene.get("prompt") or "").strip():
+                scene["prompt"] = str(edited).strip()
+                changed = True
+        if changed:
+            try:
+                director_plan.save_plan(director_plan.session_plan_dir(), plan)
+            except Exception:
+                pass
+
+    st.markdown("**🎬 Reparto**")
+    st.caption(
+        "Si clonás un personaje del catálogo, su cara (PuLID) y su voz se usan "
+        "solo en las escenas donde aparece en cámara. Si no, se genera lo que pide el guion."
+    )
+    saved_mapping = director_plan.parse_cast_mapping(
+        st.session_state.get("director_cast_mapping") or settings.get("cast_mapping")
+    )
+    mapping: dict[str, str] = {}
+    characters = list(plan.get("characters") or [])
+    if not characters:
+        st.caption("Este guion no nombra personajes (solo narración o imágenes). No se clona ninguna cara.")
+    else:
+        options = [director_plan.GENERATE_FROM_SCRIPT] + [char.slug for char in catalog]
+        def _fmt(slug: str) -> str:
+            if not slug:
+                return "Generar según el guion"
+            return labels.get(slug, slug)
+        for char in characters:
+            name = str(char.get("name") or "").strip()
+            if not name:
+                continue
+            current = saved_mapping.get(name) or saved_mapping.get(director_plan._slug(name)) or ""
+            if current not in options:
+                current = ""
+            chosen = st.selectbox(
+                f"🎬 {name}",
+                options=options,
+                index=options.index(current) if current in options else 0,
+                format_func=_fmt,
+                key=f"director_cast_{director_plan._slug(name)}",
+                help=char.get("visual") or "Por defecto se genera según lo que describe el guion.",
+            )
+            mapping[name] = chosen or ""
+            if chosen:
+                loaded = director_characters.load_character(chosen)
+                if loaded and loaded.thumb():
+                    st.image(loaded.thumb(), width=96)
+                if loaded and not loaded.voice_ref:
+                    st.caption(f"{loaded.name}: sin voz clonada todavía (se usa la voz del idioma).")
+        if not catalog:
+            st.caption("El catálogo de personajes está vacío. Creá uno en 🎬 Personajes para poder clonarlo acá.")
+
+    st.session_state["director_cast_mapping"] = mapping
+    _persist("cast_mapping", director_plan.dump_cast_mapping(mapping))
+    mapped_slugs = [slug for slug in mapping.values() if slug]
+    _persist("protagonists", ",".join(mapped_slugs))
+
+    leftover = director_plan.unused_protagonist_warning(
+        [
+            part.strip()
+            for part in str(settings.get("protagonists") or "").split(",")
+            if part.strip() and part.strip() not in mapped_slugs
+        ],
+        mapping,
+    )
+    if leftover:
+        st.warning(leftover)
+
+    avoid = st.checkbox(
+        "🎬 Evitar retratos (solo imágenes alusivas)",
+        value=str(settings.get("cast_mode") or "") == "institutional" and not mapped_slugs,
+        key="director_avoid_portraits",
+        help="Útil en un video institucional: no se inventa un presentador ni se clona una cara.",
+    )
+    _persist("cast_mode", "institutional" if avoid and not mapped_slugs else "generic")
+
+    pulid_on = False
+    can_lipsync = False
+    for slug in mapped_slugs:
+        char = director_characters.load_character(slug)
+        if char and char.face_ref:
+            pulid_on = True
+            can_lipsync = True
+        if char and char.voice_ref:
+            can_lipsync = True
+    if can_lipsync:
+        if not st.session_state.get("director_lip_sync_touched"):
+            st.session_state["director_lip_sync"] = True
+        lip_sync = st.checkbox(
+            "🎬 Lip-sync",
+            value=bool(st.session_state.get("director_lip_sync", True)),
+            key="director_lip_sync",
+            help=(
+                "Solo en clips donde el personaje clonado habla en cámara. "
+                "La narración en off no se lip-synca."
+            ),
+            on_change=lambda: st.session_state.update({"director_lip_sync_touched": True}),
+        )
+        _persist("lip_sync", bool(lip_sync))
+        lip_sync_on = bool(lip_sync)
+    else:
+        st.session_state["director_lip_sync"] = False
+        _persist("lip_sync", False)
+        st.caption("🎬 Lip-sync: apagado (hace falta clonar un personaje en cámara).")
+        lip_sync_on = False
+
+    try:
+        slug = director_projects.current_slug()
+        if slug:
+            # Keep the open project in sync without a full save of params.
+            from app.services import director_projects as projects
+
+            if (projects.project_dir(slug) / projects.PROJECT_TOML).is_file():
+                project = projects.load_project(slug)
+                project["cast_mapping"] = mapping
+                project["protagonists"] = ",".join(mapped_slugs)
+                projects.write_project(project)
+    except Exception:
+        pass
+
+    return lip_sync_on, pulid_on
+
+
 def render(params) -> None:
     settings = comfyui_director.comfyui_settings()
     rec = comfyui_director.recommended_models()
@@ -289,130 +504,11 @@ def render(params) -> None:
         "(OpenRouter, Ollama u OpenAI-compatible, por ejemplo MiniMax)."
     )
 
-    st.markdown("**🎬 Protagonistas**")
-    characters = director_characters.list_characters()
-    selected: list[str] = []
-    if not characters:
-        st.caption(
-            "Todavía no hay personajes en el catálogo. Crealos en la pestaña "
-            "🎬 Personajes y después elegilos acá. Mientras tanto podés generar "
-            "con un protagonista genérico o un video institucional."
-        )
-        _persist("protagonists", "")
-    else:
-        labels = {char.slug: char.name for char in characters}
-        saved = [
-            part.strip()
-            for part in str(settings.get("protagonists") or "").split(",")
-            if part.strip()
-        ]
-        default = [slug for slug in saved if slug in labels]
-        selected = st.multiselect(
-            "🎬 Protagonistas del video",
-            options=[char.slug for char in characters],
-            default=default,
-            format_func=lambda slug: labels.get(slug, slug),
-            key="director_protagonists",
-            help=(
-                "Opcional. Con uno, se usa su cara (PuLID) y su voz (Chatterbox). "
-                "Con dos o más, se alternan los planos y las réplicas (estilo diálogo). "
-                "Sin ninguno, elegí abajo un protagonista genérico o un video institucional."
-            ),
-        )
-        _persist("protagonists", ",".join(selected))
-        if selected:
-            st.session_state["tts_server_select"] = "chatterbox"
-            st.session_state["speech_synthesis_select_chatterbox"] = (
-                comfyui_director.CLONED_VOICE_NAME
-            )
-            cols = st.columns(min(4, len(selected)))
-            for index, slug in enumerate(selected):
-                char = director_characters.load_character(slug)
-                if not char:
-                    continue
-                with cols[index % len(cols)]:
-                    if char.thumb():
-                        st.image(char.thumb(), width=120)
-                    st.caption(char.name)
-                    if not char.voice_ref:
-                        st.caption("Sin voz todavía.")
-            if len(selected) >= 2:
-                st.caption(
-                    "Varios protagonistas: el guion va en réplicas `Nombre:` y cada "
-                    "escena muestra a una sola persona, alternando."
-                )
-        generate_preflight.field_caption("protagonists")
-
-    if not selected:
-        st.markdown('<div class="director-fork-marker"></div>', unsafe_allow_html=True)
-        st.caption("Nuevo (fork director)")
-        mode_labels = {
-            "generic": "Protagonista genérico",
-            "institutional": "Video institucional (imágenes alusivas)",
-        }
-        saved_mode = str(settings.get("cast_mode") or "generic")
-        if saved_mode not in mode_labels:
-            saved_mode = "generic"
-        if "director_cast_mode" not in st.session_state:
-            st.session_state["director_cast_mode"] = saved_mode
-        mode = st.radio(
-            "🎬 Sin protagonista:",
-            options=["generic", "institutional"],
-            format_func=lambda value: mode_labels[value],
-            key="director_cast_mode",
-            horizontal=True,
-            help=(
-                "Genérico: el LLM inventa un personaje coherente y lo repite en todas "
-                "las escenas, sin PuLID, con la cadena MiniMax normal. "
-                "Institucional: planos alusivos al guion, sin personas; narración con "
-                "el TTS habitual y lip-sync apagado."
-            ),
-        )
-        _persist("cast_mode", mode)
-        if mode == "generic":
-            st.caption(
-                "El modelo inventa un personaje genérico y lo mantiene en cada escena. "
-                "Sin clonado de cara (PuLID)."
-            )
-        else:
-            st.caption(
-                "Video institucional: imágenes alusivas al guion, sin personas. "
-                "La locución usa el TTS que hayas elegido. El lip-sync se apaga."
-            )
-        st.session_state["director_lip_sync"] = False
-        st.session_state.pop("director_lip_sync_touched", None)
-        _persist("lip_sync", False)
-        st.caption("🎬 Lip-sync: apagado (hace falta un protagonista del catálogo).")
-        lip_sync_on = False
-        pulid_on = False
-    else:
-        if selected and not st.session_state.get("director_lip_sync_touched"):
-            st.session_state["director_lip_sync"] = True
-        lip_sync = st.checkbox(
-            "🎬 Lip-sync",
-            value=bool(st.session_state.get("director_lip_sync", True)),
-            key="director_lip_sync",
-            help=(
-                "Después de MiniMax, MuseTalk 1.5 sincroniza la boca con el audio "
-                "de Chatterbox de cada escena. Si el clip es más corto que la línea, "
-                "se alarga con un ping-pong (ida y vuelta). Se activa solo con "
-                "protagonista y voz clonada; podés apagarlo."
-            ),
-            on_change=lambda: st.session_state.update({"director_lip_sync_touched": True}),
-        )
-        _persist("lip_sync", bool(lip_sync))
-        generate_preflight.field_caption("lip_sync")
-        lip_sync_on = bool(lip_sync)
-        pulid_on = False
-        for slug in selected:
-            char = director_characters.load_character(slug)
-            if char and char.face_ref:
-                pulid_on = True
-                break
+    lip_sync_on, pulid_on = _render_script_plan_and_cast(params)
 
     _render_scene_duration_editor(params, lip_sync=lip_sync_on, pulid=pulid_on)
 
-    has_selection = bool(str(settings.get("protagonists") or "").strip())
+    has_selection = bool(str(comfyui_director.comfyui_settings().get("cast_mapping") or "").strip())
     existing = comfyui_director.current_voice_ref()
     if existing and Path(existing).is_file() and not has_selection:
         st.caption(f"Referencia de voz de la biblia: {existing}")
@@ -421,6 +517,8 @@ def render(params) -> None:
     if existing_face and Path(existing_face).is_file() and not has_selection:
         st.caption(f"Referencia de cara de la biblia: {existing_face}")
         st.image(existing_face, width=160)
+
+
 
 
 def _scene_photos_folder():

@@ -568,8 +568,8 @@ def character_for_scene(term: str, index: int, characters: list[Character]) -> C
         found = character_for_label(label, characters)
         if found:
             return found
-    # Alternate if the term has no tag.
-    return characters[(max(1, index) - 1) % len(characters)]
+    # Do not paint an untagged scene with a random/alternating protagonist.
+    return None
 
 
 def dialogue_script_instruction(characters: list[Character], paragraph_number: int) -> str:
@@ -607,8 +607,9 @@ def tts_dialogue(
     voice_name: str,
     voice_rate: float,
     output_path: str | Path,
+    voice_by_speaker: dict[str, str] | None = None,
 ) -> Any:
-    """Synthesize tagged dialogue lines, each with that character's voice_ref."""
+    """Synthesize tagged dialogue lines, each with that character's voice."""
     from app.services import voice as voice_service
 
     lines = []
@@ -618,6 +619,7 @@ def tts_dialogue(
             lines.append(parsed)
     if not lines:
         return None
+    voices = {str(key).strip().lower(): str(value).strip() for key, value in (voice_by_speaker or {}).items() if str(value).strip()}
     output = Path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)
     temp_dir = output.parent / "dialogue_lines"
@@ -631,10 +633,13 @@ def tts_dialogue(
             char = character_for_label(name, characters)
             if char and char.voice_ref and Path(char.voice_ref).is_file():
                 set_active_voice_ref(char.voice_ref)
+            line_voice = voices.get(name.strip().lower()) or voice_name
+            if not line_voice and char and char.voice_ref:
+                line_voice = "chatterbox:cloned-Male"
             part = temp_dir / f"line_{index:02d}.mp3"
             sub = voice_service.tts(
                 text=text,
-                voice_name=voice_name,
+                voice_name=line_voice or voice_name,
                 voice_rate=voice_rate,
                 voice_file=str(part),
             )

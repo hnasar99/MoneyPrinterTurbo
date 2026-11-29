@@ -50,6 +50,14 @@ _VISUAL = {
     "nota",
     "note",
     "notas",
+    "cortes rapidos",
+    "cortes rápidos",
+    "corte rapido",
+    "corte rápido",
+    "insertos",
+    "b-roll",
+    "broll",
+    "b roll",
 }
 # Labels whose payload is on-screen text (not spoken).
 _ONSCREEN = {
@@ -69,6 +77,11 @@ _ONSCREEN = {
     "carton",
     "cartón",
     "leyenda",
+    "texto final",
+    "end card",
+    "endcard",
+    "cierre",
+    "logo",
 }
 # Narrator: spoken, without the label, no lip-sync.
 _NARRATOR = {
@@ -87,6 +100,7 @@ _NARRATOR = {
     "narración",
     "narracion",
     "off",
+    "voz",
 }
 
 _LABEL_LINE = re.compile(
@@ -164,9 +178,24 @@ def _title_text(line: str) -> str:
     return cleaned.strip(" ]")
 
 
+
+def _has_cinematic_markers(script: str) -> bool:
+    """True when the script uses explicit scene headings or --- separators."""
+    titles = 0
+    for raw in str(script or "").splitlines():
+        if _is_rule(raw) or _is_rule(_clean_line(raw)):
+            return True
+        if _is_scene_title(raw) or _is_scene_title(_clean_line(raw)):
+            titles += 1
+            if titles >= 2:
+                return True
+    return False
+
+
 def parse_cinematic_script(script: str) -> list[dict[str, Any]]:
     """Split a script into scenes with spoken, visual, and on-screen parts."""
     lines = str(script or "").replace("\r\n", "\n").split("\n")
+    strict_scenes = _has_cinematic_markers(script)
     scenes: list[dict[str, Any]] = []
 
     def new_scene(title: str = "") -> dict[str, Any]:
@@ -245,6 +274,11 @@ def parse_cinematic_script(script: str) -> list[dict[str, Any]]:
                     if started:
                         current = new_scene()
                         started = False
+                elif strict_scenes:
+                    # Keep the current mode so a body line after a blank
+                    # ("Voz en off:\n\n\"texto\"") is still captured.
+                    if upcoming in {"visual", "onscreen", "narration", "speech", "title", "---", "eof"}:
+                        flush_mode()
                 elif upcoming == "speech" and scene_has_content(current):
                     flush_mode()
                     current = new_scene()
@@ -273,6 +307,13 @@ def parse_cinematic_script(script: str) -> list[dict[str, Any]]:
                 current["title"] = title or current.get("title") or ""
             flush_mode()
             started = True
+            continue
+
+        if re.match(r"^\d+\.\s+\S", cleaned):
+            scene = current_scene()
+            mode = "visual"
+            mode_label = ""
+            append_text(scene["visual"], cleaned)
             continue
 
         labelled = _parse_label(raw)
